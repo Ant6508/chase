@@ -35,6 +35,12 @@ qui reste reproductible sans l'option). Un appel A1bis ou A2 consomme ~2 900 tok
 dont ~2 300 à 3 000 de pensée : ces bras tournent avec le même plafond de 4000,
 par ex. --arm A2 --max-tokens 5600. Le budget entre dans les paramètres `llm` du
 journal : reprendre un journal avec un autre budget est refusé.
+
+--backend transformers fait tourner gemma-4-12B-it en bf16 dans le processus (jalon 3,
+A4 ; requirements-a4.txt, scripts/pod/setup_hf.sh), avec les poids de --hf-model : un
+seul moteur pour toutes les parties, qui regroupe leurs appels en lots de --batch
+(défaut : --concurrency). Le journal note la pile et l'empreinte du gabarit, et la trace
+garde les tokens générés (completion_ids) : les données d'A4 en ont besoin.
 """
 
 from __future__ import annotations
@@ -57,6 +63,7 @@ from chase.config import ChaseConfig
 from chase.env import ChaseEnv, episode_rngs
 from chase.llm.client import LLMClient, move_tool
 from chase.llm.config import LLMConfig
+from chase.llm.gemma_format import TEMPLATE_SHA256
 from chase.llm.journal import EpisodeJournal
 from chase.llm.logging import EpisodeLLMStats, StepLog
 from chase.llm.message import load_tokenizer
@@ -64,6 +71,10 @@ from chase.llm.policy import LLMPursuers
 from chase.llm.prompts import ARMS, MESSAGE_SPECS, system_prompt
 from chase.policies import Percept
 from chase.target import ScriptedTarget
+
+
+BACKENDS = ("lmstudio", "transformers")
+HF_MODEL_DIR = "/workspace/models/gemma-4-12B-it"  # scripts/pod/setup_hf.sh
 
 
 def _percepts(env: ChaseEnv, vis) -> list[Percept]:
@@ -139,6 +150,14 @@ def run_llm_episode(cfg: ChaseConfig, llm_cfg: LLMConfig, seed: int,
     return env.captured, env.step_count, env.confinement, stats, float(np.mean(history))
 
 
+def transformers_client(llm_cfg: LLMConfig, model_dir: str, max_batch: int) -> LLMClient:
+    """Le client de --backend transformers. Import tardif : torch n'est pas requis
+    pour LM Studio."""
+    from chase.llm.hf_client import TransformersClient
+    from chase.llm.hf_engine import HFEngine
+    return TransformersClient(llm_cfg, HFEngine.load(model_dir, max_batch=max_batch))
+
+
 def _parse_overrides(pairs: list[str]) -> dict:
     out = {}
     for pair in pairs:
@@ -171,6 +190,13 @@ def main() -> None:
     parser.add_argument("--arm", choices=ARMS, default="A1",
                         help="A1 : perception A1v3 ; A1bis : lieux nommés ; A2, A2p : lieux et "
                              "message ; A3 : message minimal")
+    parser.add_argument("--backend", choices=BACKENDS, default="lmstudio",
+                        help="lmstudio : serveur LM Studio (Q6_K) ; transformers : gemma-4-12B-it "
+                             "en bf16 dans le processus (jalon 3)")
+    parser.add_argument("--hf-model", default=HF_MODEL_DIR,
+                        help="dossier des poids de google/gemma-4-12B-it (--backend transformers)")
+    parser.add_argument("--batch", type=int,
+                        help="taille maximale d'un lot du moteur transformers (défaut : --concurrency)")
     args = parser.parse_args()
 
     cfg = ChaseConfig().replace(**_parse_overrides(args.set))
@@ -201,6 +227,10 @@ def main() -> None:
             # A1 garde les paramètres des journaux A1v3, qui restent reprenables
             params["arm"] = args.arm
             params["prompts"] = prompts_fingerprint(args.arm)
+        if args.backend != "lmstudio":
+            # les journaux LM Studio gardent leurs paramètres, et restent reprenables
+            params["backend"] = args.backend
+            params["template"] = TEMPLATE_SHA256[:16]
         journal = EpisodeJournal(args.journal, params)
         done = {s: r for s, r in journal.completed().items() if s in seeds}
         if done:
@@ -218,8 +248,10 @@ def main() -> None:
                       flush=True)
 
         trace_path = os.path.join(args.trace, f"seed_{seed}.jsonl") if args.trace else None
+        # sans client partagé, chaque épisode crée son client LM Studio, comme avant
+        shared = {"client": client} if client is not None else {}
         captured, steps, confinement, stats, mean_confinement = run_llm_episode(
-            cfg, llm_cfg, seed, on_step=on_step, trace_path=trace_path, arm=args.arm)
+            cfg, llm_cfg, seed, on_step=on_step, trace_path=trace_path, arm=args.arm, **shared)
         episode_wall_s = time.monotonic() - t0
         if journal:
             journal.append({"seed": seed, "captured": captured, "steps": steps,
@@ -244,6 +276,9 @@ def main() -> None:
 
     # chargement unique, avant les threads : truststore modifie ssl pour tout le processus
     load_tokenizer()
+    # un seul moteur transformers pour toutes les parties : ses lots les réunissent
+    client = (transformers_client(llm_cfg, args.hf_model, args.batch or args.concurrency)
+              if args.backend == "transformers" else None)
 
     # journaux anciens : pas de confinement moyen
     rows = [(s, r["captured"], r["steps"], r["confinement"],

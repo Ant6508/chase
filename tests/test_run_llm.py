@@ -382,3 +382,56 @@ def test_lm_studio_trace_has_no_generated_tokens(tmp_path):
     run_llm.run_llm_episode(ChaseConfig(max_steps=1), LLMConfig(), 3, trace_path=str(trace),
                             client=_StayClient())
     assert "completion_ids" not in json.loads(trace.read_text(encoding="utf-8").splitlines()[0])
+
+
+from chase.llm.gemma_format import TEMPLATE_SHA256
+
+
+def _fake_backend(built: list, clients: list, monkeypatch):
+    def fake_client(llm_cfg, model_dir, max_batch):
+        built.append((model_dir, max_batch))
+        return "client partagé"
+
+    def fake(cfg, llm_cfg, seed, on_step=None, trace_path=None, arm="A1", client=None):
+        clients.append(client)
+        return False, 7, 0.5, EpisodeLLMStats(10, 5, 0, 100.0, 1, 1.0), 0.25
+
+    monkeypatch.setattr(run_llm, "transformers_client", fake_client)
+    monkeypatch.setattr(run_llm, "run_llm_episode", fake)
+
+
+def test_transformers_backend_shares_one_client_and_marks_the_journal(tmp_path, monkeypatch):
+    built, clients = [], []
+    _fake_backend(built, clients, monkeypatch)
+    journal = tmp_path / "j.jsonl"
+    _run(monkeypatch, "--arm", "A2", "--episodes", "2", "--concurrency", "2",
+         "--backend", "transformers", "--hf-model", "/poids", "--journal", str(journal))
+    assert built == [("/poids", 2)]
+    assert clients == ["client partagé"] * 2
+    params = json.loads(journal.read_text(encoding="utf-8").splitlines()[0])["params"]
+    assert (params["backend"], params["template"]) == ("transformers", TEMPLATE_SHA256[:16])
+
+
+def test_batch_option_sizes_the_engine_batches(monkeypatch):
+    built, clients = [], []
+    _fake_backend(built, clients, monkeypatch)
+    _run(monkeypatch, "--episodes", "1", "--pilot", "--concurrency", "8", "--batch", "16",
+         "--backend", "transformers")
+    assert built == [(run_llm.HF_MODEL_DIR, 16)]
+
+
+def test_lm_studio_journals_keep_their_params(tmp_path, monkeypatch):
+    monkeypatch.setattr(run_llm, "run_llm_episode", _fake_episode([]))
+    journal = tmp_path / "j.jsonl"
+    _run(monkeypatch, "--arm", "A2", "--episodes", "1", "--journal", str(journal))
+    params = json.loads(journal.read_text(encoding="utf-8").splitlines()[0])["params"]
+    assert "backend" not in params and "template" not in params
+
+
+def test_resuming_a_transformers_journal_with_lm_studio_is_refused(tmp_path, monkeypatch):
+    _fake_backend([], [], monkeypatch)
+    journal = str(tmp_path / "j.jsonl")
+    _run(monkeypatch, "--arm", "A2", "--episodes", "1", "--backend", "transformers",
+         "--journal", journal)
+    with pytest.raises(ValueError, match="paramètres"):
+        _run(monkeypatch, "--arm", "A2", "--episodes", "2", "--journal", journal)

@@ -73,17 +73,17 @@ def _percepts(env: ChaseEnv, vis) -> list[Percept]:
 
 def _trace_record(seed: int, step: int, target: tuple[int, int], log: StepLog) -> dict:
     record = {"seed": seed, "step": step, "pursuer": log.pursuer,
-            "pos": [int(v) for v in log.pos], "target": [int(v) for v in target],
-            "move": log.move.name, "fallback": log.fallback, "retries": log.retries,
-            "prompt_tokens": log.prompt_tokens, "completion_tokens": log.completion_tokens,
-            "latency_ms": log.latency_ms, "finish_reason": log.finish_reason,
-            "attempt_errors": log.attempt_errors, "perception": log.perception,
-            "reasoning": log.reasoning, "thinking": log.thinking,
-            # A1bis et A2 : de quoi reconstruire chaque échange (jeu de données d'A4)
-            "user_prompt": log.user_prompt, "message_in": log.message_in,
-            "message_out": log.message_out, "raw_arguments": log.raw_arguments,
-            "message_tokens": log.message_tokens, "thinking_tokens": log.thinking_tokens,
-            "unknown_names": log.unknown_names}
+              "pos": [int(v) for v in log.pos], "target": [int(v) for v in target],
+              "move": log.move.name, "fallback": log.fallback, "retries": log.retries,
+              "prompt_tokens": log.prompt_tokens, "completion_tokens": log.completion_tokens,
+              "latency_ms": log.latency_ms, "finish_reason": log.finish_reason,
+              "attempt_errors": log.attempt_errors, "perception": log.perception,
+              "reasoning": log.reasoning, "thinking": log.thinking,
+              # A1bis et A2 : de quoi reconstruire chaque échange (jeu de données d'A4)
+              "user_prompt": log.user_prompt, "message_in": log.message_in,
+              "message_out": log.message_out, "raw_arguments": log.raw_arguments,
+              "message_tokens": log.message_tokens, "thinking_tokens": log.thinking_tokens,
+              "unknown_names": log.unknown_names}
     if log.completion_ids:  # pile transformers : le tour exact, pour les données d'A4
         record["completion_ids"] = log.completion_ids
     return record

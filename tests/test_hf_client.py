@@ -30,6 +30,7 @@ class FakeEngine:
     def __init__(self, *answers: tuple[str, str]):
         self.answers = list(answers)
         self.prompts: list[list[int]] = []
+        self.budgets: list[int] = []
 
     def encode(self, text):
         return [ord(c) for c in text]
@@ -39,6 +40,7 @@ class FakeEngine:
 
     def generate(self, prompt_ids, max_new_tokens):
         self.prompts.append(prompt_ids)
+        self.budgets.append(max_new_tokens)
         text, finish = self.answers.pop(0)
         if isinstance(text, Exception):
             raise text
@@ -56,7 +58,7 @@ def test_valid_answer_gives_the_move_the_message_and_the_exact_tokens():
                               "je_couvre": None, "moi": "C2a.3"}
     assert result.finish_reason == "tool_calls"
     assert result.completion_ids == engine.encode(text)
-    assert result.completion_tokens == len(text)
+    assert result.completion_tokens == len(text) + 1  # le token d'arrêt, compté comme LM Studio
 
 
 def test_prompt_is_the_gguf_template_with_the_tool_of_the_arm():
@@ -108,3 +110,33 @@ def test_message_is_ignored_outside_the_channel():
     engine = FakeEngine((_call(), "stop"))
     result = TransformersClient(CFG, engine).decide("sys", "user")
     assert result.message is None and not result.fallback
+
+
+def test_the_token_budget_is_the_one_of_the_config():
+    engine = FakeEngine((_call(), "stop"))
+    TransformersClient(CFG, engine).decide("sys", "user")
+    assert engine.budgets == [5600]
+
+
+def test_raw_arguments_are_compact_json_like_lm_studio():
+    engine = FakeEngine((_call("EAST", None), "stop"))
+    result = TransformersClient(CFG, engine).decide("sys", "user")
+    assert result.raw_arguments == '{"direction":"EAST","reasoning":"vers K1"}'
+
+
+def test_an_exception_after_generation_is_a_failed_attempt(monkeypatch):
+    import chase.llm.hf_client as hf
+    calls = []
+    real = hf.accept_message
+
+    def boom(args, spec):
+        calls.append(1)
+        if len(calls) == 1:
+            raise RecursionError("trop profond")
+        return real(args, spec)
+
+    monkeypatch.setattr(hf, "accept_message", boom)
+    engine = FakeEngine((_call("NORTH", None), "stop"), (_call("WEST", None), "stop"))
+    result = TransformersClient(CFG, engine).decide("sys", "user")
+    assert result.move == Move.WEST and result.retries == 1
+    assert result.attempt_errors == ["réponse illisible : RecursionError('trop profond')"]

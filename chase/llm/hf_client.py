@@ -41,36 +41,42 @@ class TransformersClient:
                 errors.append(f"génération en échec : {exc!r}")
                 continue
             latency_ms = (time.monotonic() - t0) * 1000
-            turn = parse_completion(self.engine.decode(gen.ids))
-            # mêmes valeurs que LM Studio : « length » si le plafond coupe la réponse
-            finish = ("length" if gen.finish_reason == "length"
-                      else "tool_calls" if turn.arguments is not None else "stop")
-            last_finish, last_thinking, last_ids = finish, _clean(turn.thinking), list(gen.ids)
-            direction = (turn.arguments or {}).get("direction")
-            if turn.name != "move" or not isinstance(direction, str) \
-                    or direction not in Move.__members__:
-                errors.append(f"réponse sans appel d'outil valide (finish_reason={finish})")
-                continue
-            last_raw = json.dumps(turn.arguments, ensure_ascii=False)
-            message, problem = accept_message(turn.arguments, message_spec)
-            if problem is not None:
-                errors.append(f"message invalide : {problem}")
-                continue
-            return LLMCallResult(
-                move=Move[direction],
-                reasoning=_clean(str(turn.arguments.get("reasoning", ""))),
-                prompt_tokens=len(prompt_ids),
-                completion_tokens=len(gen.ids),
-                latency_ms=latency_ms,
-                retries=attempt,
-                fallback=False,
-                thinking=last_thinking,
-                message=message,
-                raw_arguments=last_raw,
-                finish_reason=finish,
-                attempt_errors=errors,
-                completion_ids=last_ids,
-            )
+            # comme LMStudioClient : une réponse qu'on ne sait pas lire est une tentative
+            # échouée, jamais une exception qui sortirait de decide
+            try:
+                turn = parse_completion(self.engine.decode(gen.ids))
+                # mêmes valeurs que LM Studio : « length » si le plafond coupe la réponse
+                finish = ("length" if gen.finish_reason == "length"
+                          else "tool_calls" if turn.arguments is not None else "stop")
+                last_finish, last_thinking, last_ids = finish, _clean(turn.thinking), list(gen.ids)
+                direction = (turn.arguments or {}).get("direction")
+                if turn.name != "move" or not isinstance(direction, str)                         or direction not in Move.__members__:
+                    errors.append(f"réponse sans appel d'outil valide (finish_reason={finish})")
+                    continue
+                # JSON compact, comme la réécriture de LM Studio dans les traces
+                last_raw = json.dumps(turn.arguments, ensure_ascii=False, separators=(",", ":"))
+                message, problem = accept_message(turn.arguments, message_spec)
+                if problem is not None:
+                    errors.append(f"message invalide : {problem}")
+                    continue
+                return LLMCallResult(
+                    move=Move[direction],
+                    reasoning=_clean(str(turn.arguments.get("reasoning", ""))),
+                    prompt_tokens=len(prompt_ids),
+                    # LM Studio compte le token d'arrêt ; completion_ids ne le garde pas
+                    completion_tokens=len(gen.ids) + (gen.finish_reason == "stop"),
+                    latency_ms=latency_ms,
+                    retries=attempt,
+                    fallback=False,
+                    thinking=last_thinking,
+                    message=message,
+                    raw_arguments=last_raw,
+                    finish_reason=finish,
+                    attempt_errors=errors,
+                    completion_ids=last_ids,
+                )
+            except Exception as exc:
+                errors.append(f"réponse illisible : {exc!r}")
         return LLMCallResult(
             move=Move.STAY,
             reasoning=f"repli après échec : {errors[-1] if errors else ''}",

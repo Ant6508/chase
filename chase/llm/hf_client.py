@@ -50,7 +50,8 @@ class TransformersClient:
                           else "tool_calls" if turn.arguments is not None else "stop")
                 last_finish, last_thinking, last_ids = finish, _clean(turn.thinking), list(gen.ids)
                 direction = (turn.arguments or {}).get("direction")
-                if turn.name != "move" or not isinstance(direction, str)                         or direction not in Move.__members__:
+                if turn.name != "move" or not isinstance(direction, str) \
+                        or direction not in Move.__members__:
                     errors.append(f"réponse sans appel d'outil valide (finish_reason={finish})")
                     continue
                 # JSON compact, comme la réécriture de LM Studio dans les traces

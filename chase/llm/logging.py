@@ -40,6 +40,8 @@ class StepLog:
     unknown_names: list[str] = field(default_factory=list)
     finish_reason: str = ""
     attempt_errors: list[str] = field(default_factory=list)
+    # pile transformers (A4) : tokens générés tels quels, pour rejouer le tour exact
+    completion_ids: list[int] = field(default_factory=list)
 
 
 @dataclass

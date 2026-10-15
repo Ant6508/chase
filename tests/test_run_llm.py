@@ -360,3 +360,25 @@ def test_a3_trace_keeps_the_minimal_messages(tmp_path):
     assert [r["message_in"] for r in records] == [None, None, sent, sent]
     assert records[0]["message_tokens"] == len(sent)  # tokenizer de test : 1 token par caractère
     assert client.specs == [A3_SPEC] * 4
+
+
+# --- jalon 3 (A4) : pile transformers -------------------------------------------------
+
+def test_trace_keeps_the_tokens_generated_by_the_transformers_stack(tmp_path):
+    class _Exact:
+        def decide(self, system_prompt, user_prompt):
+            return LLMCallResult(move=Move.STAY, reasoning="r", prompt_tokens=1,
+                                 completion_tokens=3, latency_ms=1.0, retries=0, fallback=False,
+                                 completion_ids=[7, 8, 9])
+
+    trace = tmp_path / "seed_3.jsonl"
+    run_llm.run_llm_episode(ChaseConfig(max_steps=1), LLMConfig(), 3, trace_path=str(trace),
+                            client=_Exact())
+    assert json.loads(trace.read_text(encoding="utf-8").splitlines()[0])["completion_ids"] == [7, 8, 9]
+
+
+def test_lm_studio_trace_has_no_generated_tokens(tmp_path):
+    trace = tmp_path / "seed_3.jsonl"
+    run_llm.run_llm_episode(ChaseConfig(max_steps=1), LLMConfig(), 3, trace_path=str(trace),
+                            client=_StayClient())
+    assert "completion_ids" not in json.loads(trace.read_text(encoding="utf-8").splitlines()[0])

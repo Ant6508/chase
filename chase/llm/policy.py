@@ -116,6 +116,7 @@ class LLMPursuers(PursuerPolicy):
                 attempt_errors=list(result.attempt_errors),
                 thinking_tokens=msg.count_tokens(result.thinking),
                 unknown_names=msg.unknown_names(message, self.places) if message is not None else [],
+                completion_ids=list(result.completion_ids),
             ))
             moves.append(result.move)
         if channel:

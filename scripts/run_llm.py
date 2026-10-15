@@ -72,7 +72,7 @@ def _percepts(env: ChaseEnv, vis) -> list[Percept]:
 
 
 def _trace_record(seed: int, step: int, target: tuple[int, int], log: StepLog) -> dict:
-    return {"seed": seed, "step": step, "pursuer": log.pursuer,
+    record = {"seed": seed, "step": step, "pursuer": log.pursuer,
             "pos": [int(v) for v in log.pos], "target": [int(v) for v in target],
             "move": log.move.name, "fallback": log.fallback, "retries": log.retries,
             "prompt_tokens": log.prompt_tokens, "completion_tokens": log.completion_tokens,
@@ -84,6 +84,9 @@ def _trace_record(seed: int, step: int, target: tuple[int, int], log: StepLog) -
             "message_out": log.message_out, "raw_arguments": log.raw_arguments,
             "message_tokens": log.message_tokens, "thinking_tokens": log.thinking_tokens,
             "unknown_names": log.unknown_names}
+    if log.completion_ids:  # pile transformers : le tour exact, pour les données d'A4
+        record["completion_ids"] = log.completion_ids
+    return record
 
 
 def prompts_fingerprint(arm: str) -> str:

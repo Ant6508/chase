@@ -100,6 +100,10 @@ Produire les points latents de la courbe de Pareto de la SPEC (§ 3) :
 - La perception, la croyance individuelle de R1, le délai d'un pas : un message émis au pas `t`
   est lu au pas `t+1`, par le seul coéquipier.
 - La pensée activée, `max_tokens` à 5 600, température 0, 2 relances.
+- La pénalité de répétition de 1,1 que LM Studio applique par défaut, même à température 0, sur les
+  64 derniers tokens. Constat du 2026-10-16 : sur gemma-4-12b, la sortie par défaut est identique à
+  celle de `repeat_penalty` 1,1, et différente de celle de 1,0. Toutes les campagnes du jalon 2 ont
+  donc décodé avec cette pénalité ; la pile bf16 la reproduit.
 - Le profil réduit (`max_steps=60 size=15 n_loops=1 min_loop_len=6 min_spawn_dist=6`) et les
   seeds 0 à 29.
 
@@ -155,7 +159,10 @@ Après 2 relances, l'agent joue `STAY` sans message, `fallback=True`, et son co�
 ### La pile
 
 - **Le modèle.** `google/gemma-4-12B-it` en bf16, une seule copie gelée, partagée par les deux
-  poursuivants. `transformers` 5.10 ou plus (5.17.0 testé dans la note de préparation).
+  poursuivants. `transformers` 5.10 ou plus (5.19.0 épinglé par le plan du sous-projet 1).
+- **Le décodage de LM Studio.** Le gabarit de chat du GGUF qu'utilisait LM Studio, pensée activée,
+  et la pénalité de répétition de llama.cpp (1,1 sur les 64 derniers tokens, prompt compris), puis
+  le choix glouton.
 - **Le correctif du gabarit.** Le texte complet d'un tour est le prompt de génération, plus la
   réponse, plus la fin de tour (note de préparation, § Compatibilité). Sans lui, les tokens de
   réponse sont mal repérés.

@@ -311,3 +311,21 @@ def test_a3_tool_sent_to_the_server_carries_the_a3_schema():
     sent = fake.chat.completions.calls[0]["tools"][0]["function"]["parameters"]
     assert sent["properties"]["message"] is A3_SPEC.schema
     assert sent["required"] == ["direction", "reasoning", "message"]
+
+
+# --- jalon 3 (A4) : validation commune aux clients LM Studio et transformers ------------
+
+from chase.llm.client import accept_message
+
+
+def test_accept_message_decodes_a_json_string_then_validates():
+    assert accept_message({"message": json.dumps(_MSG)}, A2_SPEC) == (_MSG, None)
+
+
+def test_accept_message_without_spec_ignores_the_message():
+    assert accept_message({"message": _MSG}, None) == (None, None)
+
+
+def test_accept_message_gives_the_reason_of_a_rejection():
+    message, problem = accept_message({"message": {"moi": "C1"}}, A2_SPEC)
+    assert message is None and problem

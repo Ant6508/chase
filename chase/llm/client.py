@@ -70,6 +70,27 @@ class LLMCallResult:
     finish_reason: str = ""      # raison d'arrêt de la réponse (« length » : réponse coupée)
     # raison de chaque tentative échouée, dans l'ordre ; en repli, elles y sont toutes
     attempt_errors: list[str] = field(default_factory=list)
+    # tokens générés à la dernière tentative, tels quels (pile transformers seulement) :
+    # les données maîtres d'A4 en ont besoin pour rejouer le tour exact
+    completion_ids: list[int] = field(default_factory=list)
+
+
+def accept_message(args: dict, spec: MessageSpec | None) -> tuple[dict | None, str | None]:
+    """(message validé, None), ou (None, motif du rejet) ; sans spec, (None, None).
+    Commun aux clients LM Studio et transformers."""
+    if spec is None:
+        return None, None
+    message = args.get("message")
+    if isinstance(message, str):
+        # le modèle écrit parfois le message comme une chaîne JSON : simple variante de
+        # format, décodée sans toucher au contenu (une chaîne qui n'est pas un objet JSON
+        # reste rejetée par validate)
+        try:
+            message = json.loads(message)
+        except json.JSONDecodeError:
+            pass
+    problem = validate(message, spec)
+    return (None, problem) if problem is not None else (message, None)
 
 
 class LLMClient(Protocol):
@@ -142,21 +163,10 @@ class LMStudioClient:
                     continue
                 direction, reasoning, args, raw = parsed
                 last_raw = raw
-                message = None
-                if message_spec is not None:
-                    message = args.get("message")
-                    if isinstance(message, str):
-                        # le modèle écrit parfois le message comme une chaîne JSON : simple
-                        # variante de format, décodée sans toucher au contenu (une chaîne qui
-                        # n'est pas un objet JSON reste rejetée par validate)
-                        try:
-                            message = json.loads(message)
-                        except json.JSONDecodeError:
-                            pass
-                    problem = validate(message, message_spec)
-                    if problem is not None:
-                        errors.append(f"message invalide : {problem}")
-                        continue
+                message, problem = accept_message(args, message_spec)
+                if problem is not None:
+                    errors.append(f"message invalide : {problem}")
+                    continue
                 usage = response.usage
                 return LLMCallResult(
                     move=Move[direction],

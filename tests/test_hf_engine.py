@@ -1,6 +1,8 @@
 """Tests du moteur transformers (chase/llm/hf_engine.py) sur un gemma-4 miniature : la
 vraie config de gemma-4-12B-it rétrécie (6 couches, largeur 64), poids aléatoires, sur
-CPU. Le test ne dit rien de la qualité ; il vérifie le chemin de calcul.
+CPU. Le test ne dit rien de la qualité ; il vérifie le chemin de calcul. Il tourne en fp32 :
+en bf16, un lot ne redonne pas exactement les tokens d'un appel seul (arrondis des noyaux
+masqués), et c'est le test d'équivalence qui mesure cet écart, sur GPU.
 
 Sautés sans torch et transformers (requirements-a4.txt), ou sans GEMMA4_HF_DIR : un
 dossier qui contient config.json et tokenizer.json de google/gemma-4-12B-it.
@@ -8,10 +10,12 @@ dossier qui contient config.json et tokenizer.json de google/gemma-4-12B-it.
 
 from __future__ import annotations
 
+import gc
 import json
 import os
 import shutil
 import threading
+import weakref
 from pathlib import Path
 
 import pytest
@@ -70,8 +74,17 @@ def test_prompts_have_the_length_lm_studio_counted(prompts):
 def test_text_model_computes_like_the_full_checkpoint(tiny_dir, engine, prompts):
     full = transformers.AutoModelForCausalLM.from_pretrained(tiny_dir, dtype=torch.float32).eval()
     x = torch.tensor([prompts[0][:200]])
+    whole = torch.tensor([prompts[0]])  # 1 560 tokens : au-delà de la fenêtre glissante (1 024)
     with torch.no_grad():
         assert torch.equal(full(input_ids=x).logits, engine.model(input_ids=x).logits)
+        assert torch.equal(full(input_ids=whole, logits_to_keep=1).logits,
+                           engine.model(input_ids=whole, logits_to_keep=1).logits)
+
+
+def test_text_model_has_no_meta_tensor_and_keeps_its_tied_head(engine):
+    tensors = list(engine.model.parameters()) + list(engine.model.buffers())
+    assert all(t.device.type != "meta" for t in tensors)
+    assert engine.model.lm_head.weight is engine.model.model.embed_tokens.weight
 
 
 def test_generation_from_embeddings_equals_generation_from_ids(engine, prompts):
@@ -103,7 +116,10 @@ def test_concurrent_threads_are_batched_together(engine, prompts, monkeypatch):
     assert sizes == [3]
 
 
-def test_each_request_keeps_its_own_token_budget(engine, prompts):
+def test_each_request_keeps_its_own_token_budget(engine, prompts, monkeypatch):
+    sizes = []
+    run = engine._run
+    monkeypatch.setattr(engine, "_run", lambda ps, n: sizes.append(len(ps)) or run(ps, n))
     results = [None] * 2
     threads = [threading.Thread(target=lambda i=i, n=n: results.__setitem__(i, engine.generate(prompts[i], n)))
                for i, n in ((0, 3), (1, 8))]
@@ -111,6 +127,7 @@ def test_each_request_keeps_its_own_token_budget(engine, prompts):
         t.start()
     for t in threads:
         t.join()
+    assert sizes == [2]  # un seul lot, au plafond de la plus longue
     assert [len(r.ids) for r in results] == [3, 8]
     assert results[0].finish_reason == "length"
 
@@ -134,6 +151,31 @@ def test_out_of_memory_splits_the_batch_and_replays_it(engine, prompts, monkeypa
 
     monkeypatch.setattr(engine, "_run", tight)
     assert engine.generate_batch(prompts, 4) == alone
+
+
+def test_out_of_memory_frees_the_failed_attempt_before_replaying(engine, prompts, monkeypatch):
+    """Rejouer dans le bloc except garderait vivants, par le traceback, le cache et les
+    activations de la tentative ratée : sur GPU, le rejeu referait un manque de mémoire."""
+    failed = []
+    run = engine._run
+
+    class Cache:  # tient la place du cache KV de la tentative ratée
+        pass
+
+    def tight(ps, n):
+        if len(ps) > 1:
+            cache = Cache()
+            failed.append(weakref.ref(cache))
+            raise torch.OutOfMemoryError("plus de place")
+        assert all(ref() is None for ref in failed), "tentative ratée encore en mémoire"
+        return run(ps, n)
+
+    monkeypatch.setattr(engine, "_run", tight)
+    gc.disable()  # seul le décompte des références doit libérer la tentative
+    try:
+        assert len(engine.generate_batch(prompts, 2)) == 3
+    finally:
+        gc.enable()
 
 
 def test_a_failing_batch_fails_its_requests_not_the_engine(engine, prompts, monkeypatch):

@@ -9,14 +9,19 @@ vecteurs d'entrée (`inputs_embeds`) : c'est le chemin qu'A4 utilisera pour inje
 message latent, et le test d'équivalence le valide donc tel quel.
 
 Décodage glouton (température 0, comme LM Studio), sans les réglages d'échantillonnage
-ni les `suppress_tokens` de generation_config.json, que llama.cpp n'applique pas.
+ni les `suppress_tokens` de generation_config.json, que llama.cpp n'applique pas. En bf16,
+la composition d'un lot change les arrondis : un même prompt ne redonne pas toujours
+exactement les mêmes tokens seul et en lot, comme sous le calcul par lots de LM Studio.
+Le test d'équivalence mesure cet écart sur GPU.
 """
 
 from __future__ import annotations
 
+import gc
 import queue
 import threading
 import time
+import traceback
 from concurrent.futures import Future
 from dataclasses import dataclass
 from pathlib import Path
@@ -50,6 +55,8 @@ class HFEngine:
         self.wait_s = wait_s
         self.stop_ids = [tokenizer.token_to_id(t) for t in STOP_TOKENS]
         self.pad_id = tokenizer.token_to_id("<pad>")
+        if None in self.stop_ids or self.pad_id is None:
+            raise ValueError("ce tokenizer n'a pas les tokens d'arrêt ou de remplissage de gemma-4")
         self._queue: queue.Queue = queue.Queue()
         self._worker = threading.Thread(target=self._loop, name="hf-engine", daemon=True)
         self._worker.start()
@@ -81,13 +88,16 @@ class HFEngine:
         """Un lot ; en cas de manque de mémoire GPU, coupé en deux et rejoué."""
         try:
             return self._run(prompts, max_new_tokens)
-        except torch.OutOfMemoryError:
+        except torch.OutOfMemoryError as exc:
             if len(prompts) == 1:
                 raise
-            torch.cuda.empty_cache()
-            half = len(prompts) // 2
-            return (self.generate_batch(prompts[:half], max_new_tokens)
-                    + self.generate_batch(prompts[half:], max_new_tokens))
+            # le traceback garde vivants le cache et les activations de la tentative
+            # ratée : on les libère, et on rejoue hors du bloc except
+            traceback.clear_frames(exc.__traceback__)
+        torch.cuda.empty_cache()
+        half = len(prompts) // 2
+        return (self.generate_batch(prompts[:half], max_new_tokens)
+                + self.generate_batch(prompts[half:], max_new_tokens))
 
     def _run(self, prompts: list[list[int]], max_new_tokens: int) -> list[Generation]:
         device = self.model.device
@@ -125,12 +135,19 @@ class HFEngine:
             try:
                 outs = self.generate_batch([r.prompt_ids for r in batch],
                                            max(r.max_new_tokens for r in batch))
-            except Exception as exc:  # la requête échoue, pas le moteur
+                pairs = list(zip(batch, outs, strict=True))
+            except Exception as exc:  # les requêtes échouent, pas le moteur
+                # les futures gardent l'exception : sans cela, son traceback garderait
+                # en mémoire la tentative ratée jusqu'au prochain passage du ramasse-miettes
+                traceback.clear_frames(exc.__traceback__)
                 for r in batch:
                     r.future.set_exception(exc)
+                gc.collect()
+                torch.cuda.empty_cache()
                 continue
-            for r, o in zip(batch, outs):
-                if len(o.ids) > r.max_new_tokens:  # lot au plafond d'une autre requête
+            for r, o in pairs:
+                # lot au plafond d'une autre requête : coupé comme l'aurait fait un appel seul
+                if len(o.ids) >= r.max_new_tokens:
                     o = Generation(o.ids[:r.max_new_tokens], "length")
                 r.future.set_result(o)
 

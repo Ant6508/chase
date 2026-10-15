@@ -8,11 +8,13 @@ millisecondes ne doit pas attendre tout le lot suivant. Toute génération part 
 vecteurs d'entrée (`inputs_embeds`) : c'est le chemin qu'A4 utilisera pour injecter un
 message latent, et le test d'équivalence le valide donc tel quel.
 
-Décodage glouton (température 0, comme LM Studio), sans les réglages d'échantillonnage
-ni les `suppress_tokens` de generation_config.json, que llama.cpp n'applique pas. En bf16,
-la composition d'un lot change les arrondis : un même prompt ne redonne pas toujours
-exactement les mêmes tokens seul et en lot, comme sous le calcul par lots de LM Studio.
-Le test d'équivalence mesure cet écart sur GPU.
+Décodage de LM Studio à température 0 : glouton, après la pénalité de répétition que LM
+Studio applique par défaut (1,1, vérifié le 2026-10-16 : sortie par défaut identique à
+`repeat_penalty` 1,1, différente de 1,0), comme llama.cpp la calcule. Ni les réglages
+d'échantillonnage ni les `suppress_tokens` de generation_config.json, que llama.cpp
+n'applique pas. En bf16, la composition d'un lot change les arrondis : un même prompt ne
+redonne pas toujours exactement les mêmes tokens seul et en lot, comme sous le calcul par
+lots de LM Studio. Le test d'équivalence mesure cet écart sur GPU.
 """
 
 from __future__ import annotations
@@ -23,15 +25,20 @@ import threading
 import time
 import traceback
 from concurrent.futures import Future
+from concurrent.futures import TimeoutError as FutureTimeout
 from dataclasses import dataclass
 from pathlib import Path
 
 import torch
 from tokenizers import Tokenizer
-from transformers import AutoModelForCausalLM, GenerationConfig
+from transformers import AutoModelForCausalLM, GenerationConfig, LogitsProcessor, LogitsProcessorList
 from transformers.models.gemma4_unified.modeling_gemma4_unified import Gemma4UnifiedForCausalLM
 
 from .gemma_format import STOP_TOKENS
+
+# pénalité de répétition de LM Studio : valeur par défaut, et fenêtre par défaut de llama.cpp
+REPEAT_PENALTY = 1.1
+REPEAT_LAST_N = 64
 
 
 @dataclass(frozen=True)
@@ -47,12 +54,42 @@ class _Request:
     future: Future
 
 
+class LlamaRepeatPenalty(LogitsProcessor):
+    """La pénalité de répétition de llama.cpp : chaque token présent dans les `last_n`
+    derniers tokens, prompt compris, voit son logit divisé par `penalty` s'il est positif,
+    multiplié sinon, une fois quel que soit son nombre d'occurrences.
+
+    La génération part de vecteurs : `input_ids` ne contient que les tokens générés. La
+    fin de chaque prompt est donc donnée à la construction."""
+
+    def __init__(self, prompt_tails: list[list[int]], penalty: float, last_n: int):
+        self.tails = [list(t[-last_n:]) for t in prompt_tails]
+        self.penalty = penalty
+        self.last_n = last_n
+
+    def __call__(self, input_ids: torch.LongTensor, scores: torch.FloatTensor) -> torch.FloatTensor:
+        generated = input_ids.tolist()
+        for row, tail in enumerate(self.tails):
+            window = (tail + generated[row])[-self.last_n:]
+            if not window:
+                continue
+            ids = torch.tensor(sorted(set(window)), device=scores.device)
+            picked = scores[row, ids]
+            scores[row, ids] = torch.where(picked > 0, picked / self.penalty, picked * self.penalty)
+        return scores
+
+
 class HFEngine:
-    def __init__(self, model, tokenizer: Tokenizer, max_batch: int = 8, wait_s: float = 0.5):
+    def __init__(self, model, tokenizer: Tokenizer, max_batch: int = 8, wait_s: float = 0.5,
+                 repeat_penalty: float = REPEAT_PENALTY, repeat_last_n: int = REPEAT_LAST_N,
+                 poll_s: float = 30.0):
         self.model = model.eval()
         self.tokenizer = tokenizer
         self.max_batch = max_batch
         self.wait_s = wait_s
+        self.repeat_penalty = repeat_penalty
+        self.repeat_last_n = repeat_last_n
+        self.poll_s = poll_s  # cadence à laquelle une requête vérifie que le moteur vit
         self.stop_ids = [tokenizer.token_to_id(t) for t in STOP_TOKENS]
         self.pad_id = tokenizer.token_to_id("<pad>")
         if None in self.stop_ids or self.pad_id is None:
@@ -79,10 +116,16 @@ class HFEngine:
     # --- génération ---------------------------------------------------------------
 
     def generate(self, prompt_ids: list[int], max_new_tokens: int) -> Generation:
-        """Bloquant, sûr entre threads : la requête rejoint le prochain lot."""
+        """Bloquant, sûr entre threads : la requête rejoint le prochain lot. Si le fil du
+        moteur est mort (erreur CUDA persistante), lève au lieu d'attendre sans fin."""
         future: Future = Future()
         self._queue.put(_Request(list(prompt_ids), max_new_tokens, future))
-        return future.result()
+        while True:
+            try:
+                return future.result(timeout=self.poll_s)
+            except FutureTimeout:
+                if not self._worker.is_alive():
+                    raise RuntimeError("le fil du moteur est mort : relancer le processus")
 
     def generate_batch(self, prompts: list[list[int]], max_new_tokens: int) -> list[Generation]:
         """Un lot ; en cas de manque de mémoire GPU, coupé en deux et rejoué."""
@@ -109,10 +152,13 @@ class HFEngine:
             mask[row, width - len(p):] = 1
         config = GenerationConfig(do_sample=False, max_new_tokens=max_new_tokens,
                                   eos_token_id=self.stop_ids, pad_token_id=self.pad_id)
+        processors = LogitsProcessorList()
+        if self.repeat_penalty != 1.0:
+            processors.append(LlamaRepeatPenalty(prompts, self.repeat_penalty, self.repeat_last_n))
         with torch.no_grad():
             embeds = self.model.get_input_embeddings()(ids.to(device))
             out = self.model.generate(inputs_embeds=embeds, attention_mask=mask.to(device),
-                                      generation_config=config)
+                                      generation_config=config, logits_processor=processors)
         results = []
         for row in out.tolist():  # avec inputs_embeds seuls, `generate` ne rend que la suite
             stop = next((k for k, t in enumerate(row) if t in self.stop_ids), None)
@@ -142,8 +188,11 @@ class HFEngine:
                 traceback.clear_frames(exc.__traceback__)
                 for r in batch:
                     r.future.set_exception(exc)
-                gc.collect()
-                torch.cuda.empty_cache()
+                try:
+                    gc.collect()
+                    torch.cuda.empty_cache()
+                except Exception:  # erreur CUDA persistante : le nettoyage lève à son tour
+                    pass
                 continue
             for r, o in pairs:
                 # lot au plafond d'une autre requête : coupé comme l'aurait fait un appel seul
@@ -158,8 +207,13 @@ def load_text_model(model_dir: str, device: str = "cuda", dtype=torch.bfloat16):
     Le checkpoint charge un `Gemma4UnifiedForConditionalGeneration` (texte, image, son),
     dont `generate` refuse `inputs_embeds`. On garde ses modules texte (le décodeur et
     la tête) dans la classe causale texte, qui l'accepte ; les tours vision et audio sont
-    libérés. Sur du texte seul, le calcul est le même (tests/test_hf_engine.py)."""
-    full = AutoModelForCausalLM.from_pretrained(model_dir, dtype=dtype)
+    libérés. Sur du texte seul, le calcul est le même (tests/test_hf_engine.py). Un poids
+    texte absent du checkpoint lève : le modèle tournerait sinon à poids aléatoires."""
+    full, info = AutoModelForCausalLM.from_pretrained(model_dir, dtype=dtype,
+                                                      output_loading_info=True)
+    missing = [k for k in info["missing_keys"] if "language_model" in k or "lm_head" in k]
+    if missing:
+        raise ValueError(f"poids texte absents du checkpoint : {missing[:5]}")
     with torch.device("meta"):
         text = Gemma4UnifiedForCausalLM(full.config.text_config)
     text.model = full.model.language_model

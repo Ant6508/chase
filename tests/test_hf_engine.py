@@ -88,10 +88,60 @@ def test_text_model_has_no_meta_tensor_and_keeps_its_tied_head(engine):
 
 
 def test_generation_from_embeddings_equals_generation_from_ids(engine, prompts):
+    plain = HFEngine(engine.model, engine.tokenizer, repeat_penalty=1.0)  # glouton pur
     with torch.no_grad():
         ref = engine.model.generate(input_ids=torch.tensor([prompts[0]]), do_sample=False,
                                     max_new_tokens=8, pad_token_id=engine.pad_id)
-    assert engine.generate_batch([prompts[0]], 8)[0].ids == ref[0, len(prompts[0]):].tolist()
+    assert plain.generate_batch([prompts[0]], 8)[0].ids == ref[0, len(prompts[0]):].tolist()
+
+
+def _penalized_reference(model, prompt: list[int], n: int, penalty: float = 1.1,
+                         last_n: int = 64) -> list[int]:
+    """Glouton pas à pas, pénalité de llama.cpp sur les last_n derniers tokens, prompt
+    compris : la référence que le moteur doit reproduire."""
+    seq = list(prompt)
+    with torch.no_grad():
+        for _ in range(n):
+            logits = model(input_ids=torch.tensor([seq]), logits_to_keep=1).logits[0, -1].clone()
+            for tok in set(seq[-last_n:]):
+                logits[tok] = logits[tok] / penalty if logits[tok] > 0 else logits[tok] * penalty
+            seq.append(int(logits.argmax()))
+    return seq[len(prompt):]
+
+
+def test_the_repeat_penalty_of_lm_studio_is_applied_like_llama_cpp(engine, prompts):
+    """LM Studio applique par défaut une pénalité de 1,1, même à température 0 : le moteur
+    la reproduit, sur la fin du prompt puis sur les tokens générés."""
+    for p in prompts:
+        assert engine.generate_batch([p], 12)[0].ids == _penalized_reference(engine.model, p, 12)
+
+
+def test_the_engine_applies_the_penalty_at_each_step_with_each_prompt_tail(engine, prompts,
+                                                                          monkeypatch):
+    """Sur le modèle miniature, la pénalité ne change aucun choix (il ne répète jamais un
+    token de sa fenêtre) : on vérifie donc qu'elle est appliquée, et le test unitaire du
+    processeur vérifie son calcul."""
+    from chase.llm import hf_engine
+    calls = []
+    real = hf_engine.LlamaRepeatPenalty.__call__
+
+    def spy(self, input_ids, scores):
+        calls.append((self.penalty, self.last_n, self.tails, tuple(input_ids.shape)))
+        return real(self, input_ids, scores)
+
+    monkeypatch.setattr(hf_engine.LlamaRepeatPenalty, "__call__", spy)
+    engine.generate_batch(prompts[:2], 4)
+    assert [c[3] for c in calls] == [(2, 0), (2, 1), (2, 2), (2, 3)]
+    assert calls[0][:3] == (1.1, 64, [prompts[0][-64:], prompts[1][-64:]])
+
+
+def test_penalty_window_mixes_the_end_of_the_prompt_and_the_generated_tokens():
+    from chase.llm.hf_engine import LlamaRepeatPenalty
+    proc = LlamaRepeatPenalty([[9, 3, 4]], penalty=2.0, last_n=3)
+    scores = torch.tensor([[1.0, -1.0, 1.0, 2.0, -4.0, 6.0, 1.0, 1.0, 1.0, 8.0]])
+    out = proc(torch.tensor([[4, 5]]), scores.clone())
+    # fenêtre : (9, 3, 4) + (4, 5), puis les 3 derniers -> {4, 5} ; 9 et 3 sortent
+    assert out.tolist() == [[1.0, -1.0, 1.0, 2.0, -8.0, 3.0, 1.0, 1.0, 1.0, 8.0]]
 
 
 def test_a_left_padded_batch_gives_what_each_prompt_gives_alone(engine, prompts):
@@ -184,3 +234,43 @@ def test_a_failing_batch_fails_its_requests_not_the_engine(engine, prompts, monk
         engine.generate(prompts[0], 2)
     monkeypatch.undo()
     assert len(engine.generate(prompts[0], 2).ids) == 2
+
+
+def test_a_persistent_cuda_error_does_not_kill_the_engine(engine, prompts, monkeypatch):
+    """Après une erreur CUDA persistante, le nettoyage lève à son tour : le fil du moteur
+    doit survivre, et la requête suivante ne pas rester bloquée."""
+    cleaned = threading.Event()
+
+    def sticky():
+        cleaned.set()
+        raise RuntimeError("CUDA error: illegal memory access")
+
+    monkeypatch.setattr(engine, "_run", lambda ps, n: (_ for _ in ()).throw(RuntimeError("panne")))
+    monkeypatch.setattr(torch.cuda, "empty_cache", sticky)
+    with pytest.raises(RuntimeError, match="panne"):
+        engine.generate(prompts[0], 2)
+    assert cleaned.wait(5)
+    engine._worker.join(0.5)  # un fil qui doit mourir a le temps de mourir
+    monkeypatch.undo()
+    assert engine._worker.is_alive()
+    assert len(engine.generate(prompts[0], 2).ids) == 2
+
+
+@pytest.mark.filterwarnings("ignore::pytest.PytestUnhandledThreadExceptionWarning")
+def test_a_dead_engine_makes_requests_fail_instead_of_hang(engine, prompts, monkeypatch):
+    dead = HFEngine(engine.model, engine.tokenizer, poll_s=0.1)
+    monkeypatch.setattr(dead, "generate_batch", lambda ps, n: (_ for _ in ()).throw(SystemExit()))
+    with pytest.raises(RuntimeError, match="fil du moteur est mort"):
+        dead.generate(prompts[0], 2)
+
+
+def test_a_text_weight_missing_from_the_checkpoint_is_refused(tiny_dir, tmp_path):
+    from safetensors.torch import load_file, save_file
+    from chase.llm.hf_engine import load_text_model
+    for name in os.listdir(tiny_dir):
+        shutil.copy(tiny_dir / name, tmp_path)
+    weights = load_file(str(tiny_dir / "model.safetensors"))
+    del weights["model.language_model.layers.0.input_layernorm.weight"]
+    save_file(weights, str(tmp_path / "model.safetensors"), metadata={"format": "pt"})
+    with pytest.raises(ValueError, match="poids texte absents"):
+        load_text_model(str(tmp_path), device="cpu", dtype=torch.float32)

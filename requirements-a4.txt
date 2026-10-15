@@ -1,0 +1,6 @@
+# Pile bf16 d'A4 (jalon 3), en plus de requirements.txt. torch s'installe à part, avec
+# la roue qui convient : CUDA sur le pod (scripts/pod/setup_hf.sh), CPU en local pour les
+# tests (modèle miniature, tests/test_hf_engine.py). transformers est épinglé sur la
+# version vérifiée : Gemma4UnifiedForCausalLM accepte inputs_embeds dans generate.
+transformers==5.19.0
+safetensors>=0.4

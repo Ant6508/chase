@@ -116,6 +116,17 @@ def test_the_repeat_penalty_of_lm_studio_is_applied_like_llama_cpp(engine, promp
         assert engine.generate_batch([p], 12)[0].ids == _penalized_reference(engine.model, p, 12)
 
 
+def test_the_penalty_is_applied_per_row_in_a_left_padded_batch(engine, prompts):
+    """Une pénalité de 0,2 favorise au lieu de pénaliser : elle change les choix du modèle
+    miniature, ce qui rend la comparaison avec la référence discriminante."""
+    boosted = HFEngine(engine.model, engine.tokenizer, repeat_penalty=0.2)
+    plain = HFEngine(engine.model, engine.tokenizer, repeat_penalty=1.0)
+    outs = boosted.generate_batch(prompts, 8)
+    assert [o.ids for o in outs] == [_penalized_reference(engine.model, p, 8, penalty=0.2)
+                                     for p in prompts]
+    assert any(o.ids != plain.generate_batch([p], 8)[0].ids for o, p in zip(outs, prompts))
+
+
 def test_the_engine_applies_the_penalty_at_each_step_with_each_prompt_tail(engine, prompts,
                                                                           monkeypatch):
     """Sur le modèle miniature, la pénalité ne change aucun choix (il ne répète jamais un

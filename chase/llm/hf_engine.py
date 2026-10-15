@@ -63,12 +63,14 @@ class LlamaRepeatPenalty(LogitsProcessor):
     fin de chaque prompt est donc donnée à la construction."""
 
     def __init__(self, prompt_tails: list[list[int]], penalty: float, last_n: int):
+        if last_n <= 0:  # t[-0:] rendrait toute la liste ; llama.cpp désactive la pénalité à 0
+            raise ValueError("la fenêtre de la pénalité doit compter au moins un token")
         self.tails = [list(t[-last_n:]) for t in prompt_tails]
         self.penalty = penalty
         self.last_n = last_n
 
     def __call__(self, input_ids: torch.LongTensor, scores: torch.FloatTensor) -> torch.FloatTensor:
-        generated = input_ids.tolist()
+        generated = input_ids[:, -self.last_n:].tolist()  # la fenêtre seule : coût constant par pas
         for row, tail in enumerate(self.tails):
             window = (tail + generated[row])[-self.last_n:]
             if not window:
@@ -153,7 +155,7 @@ class HFEngine:
         config = GenerationConfig(do_sample=False, max_new_tokens=max_new_tokens,
                                   eos_token_id=self.stop_ids, pad_token_id=self.pad_id)
         processors = LogitsProcessorList()
-        if self.repeat_penalty != 1.0:
+        if self.repeat_penalty != 1.0 and self.repeat_last_n > 0:
             processors.append(LlamaRepeatPenalty(prompts, self.repeat_penalty, self.repeat_last_n))
         with torch.no_grad():
             embeds = self.model.get_input_embeddings()(ids.to(device))

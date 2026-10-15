@@ -1,0 +1,110 @@
+"""Tests du client transformers (chase/llm/hf_client.py) sur un faux moteur : sans torch,
+sans modèle. Le faux moteur code un caractère par token."""
+
+from __future__ import annotations
+
+from types import SimpleNamespace
+
+from chase.llm.client import move_tool
+from chase.llm.config import LLMConfig
+from chase.llm.gemma_format import CALL_CLOSE, CALL_OPEN, THINK_CLOSE, THINK_OPEN, render_prompt
+from chase.llm.hf_client import TransformersClient
+from chase.llm.message import A2_SPEC
+from chase.moves import Move
+
+CFG = LLMConfig(max_tokens=5600)
+MSG = ('{candidates:{C1a:5},cible:null,intention:[<|"|>K1<|"|>],je_couvre:null,'
+       'moi:<|"|>C2a.3<|"|>}')
+
+
+def _call(direction="NORTH", message=MSG):
+    body = f'direction:<|"|>{direction}<|"|>'
+    if message is not None:
+        body += f",message:{message}"
+    return f'{CALL_OPEN}call:move{{{body},reasoning:<|"|>vers K1<|"|>}}{CALL_CLOSE}'
+
+
+class FakeEngine:
+    """Rend les réponses données, dans l'ordre ; garde les prompts reçus."""
+
+    def __init__(self, *answers: tuple[str, str]):
+        self.answers = list(answers)
+        self.prompts: list[list[int]] = []
+
+    def encode(self, text):
+        return [ord(c) for c in text]
+
+    def decode(self, ids):
+        return "".join(chr(i) for i in ids)
+
+    def generate(self, prompt_ids, max_new_tokens):
+        self.prompts.append(prompt_ids)
+        text, finish = self.answers.pop(0)
+        if isinstance(text, Exception):
+            raise text
+        return SimpleNamespace(ids=self.encode(text), finish_reason=finish)
+
+
+def test_valid_answer_gives_the_move_the_message_and_the_exact_tokens():
+    text = THINK_OPEN + "je réfléchis" + THINK_CLOSE + _call()
+    engine = FakeEngine((text, "stop"))
+    result = TransformersClient(CFG, engine).decide("sys", "user", message_spec=A2_SPEC)
+    assert (result.move, result.fallback, result.retries) == (Move.NORTH, False, 0)
+    assert result.thinking == "je réfléchis"
+    assert result.reasoning == "vers K1"
+    assert result.message == {"candidates": {"C1a": 5}, "cible": None, "intention": ["K1"],
+                              "je_couvre": None, "moi": "C2a.3"}
+    assert result.finish_reason == "tool_calls"
+    assert result.completion_ids == engine.encode(text)
+    assert result.completion_tokens == len(text)
+
+
+def test_prompt_is_the_gguf_template_with_the_tool_of_the_arm():
+    engine = FakeEngine((_call(), "stop"))
+    result = TransformersClient(CFG, engine).decide("sys", "user", message_spec=A2_SPEC)
+    expected = engine.encode(render_prompt("sys", "user", [move_tool(A2_SPEC)]))
+    assert engine.prompts == [expected]
+    assert result.prompt_tokens == len(expected)
+
+
+def test_answer_without_a_call_is_retried_then_falls_back():
+    engine = FakeEngine(*[(THINK_OPEN + "rien" + THINK_CLOSE + "Je ne sais pas.", "stop")] * 3)
+    result = TransformersClient(CFG, engine).decide("sys", "user")
+    assert (result.move, result.fallback, result.retries) == (Move.STAY, True, 2)
+    assert result.attempt_errors == ["réponse sans appel d'outil valide (finish_reason=stop)"] * 3
+    assert result.thinking == "rien"
+    assert len(engine.prompts) == 3
+
+
+def test_answer_cut_by_the_budget_says_length():
+    engine = FakeEngine((THINK_OPEN + "trop long", "length"), (_call("EAST", None), "stop"))
+    result = TransformersClient(CFG, engine).decide("sys", "user")
+    assert result.move == Move.EAST and result.retries == 1
+    assert result.attempt_errors == ["réponse sans appel d'outil valide (finish_reason=length)"]
+
+
+def test_unknown_direction_is_a_failed_attempt():
+    engine = FakeEngine((_call("UP", None), "stop"), (_call("WEST", None), "stop"))
+    result = TransformersClient(CFG, engine).decide("sys", "user")
+    assert result.move == Move.WEST and result.retries == 1
+
+
+def test_invalid_message_is_retried_like_lm_studio():
+    bad = '{moi:<|"|>C2a.3<|"|>}'
+    engine = FakeEngine((_call(message=bad), "stop"), (_call(), "stop"))
+    result = TransformersClient(CFG, engine).decide("sys", "user", message_spec=A2_SPEC)
+    assert result.retries == 1 and not result.fallback
+    assert result.attempt_errors[0].startswith("message invalide : ")
+
+
+def test_engine_failure_is_a_failed_attempt_not_an_exception():
+    engine = FakeEngine((RuntimeError("CUDA error"), ""), (_call("SOUTH", None), "stop"))
+    result = TransformersClient(CFG, engine).decide("sys", "user")
+    assert result.move == Move.SOUTH and result.retries == 1
+    assert result.attempt_errors == ["génération en échec : RuntimeError('CUDA error')"]
+
+
+def test_message_is_ignored_outside_the_channel():
+    engine = FakeEngine((_call(), "stop"))
+    result = TransformersClient(CFG, engine).decide("sys", "user")
+    assert result.message is None and not result.fallback

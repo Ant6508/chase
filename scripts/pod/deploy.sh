@@ -13,6 +13,7 @@
 #       --arm A2 --max-tokens 5600 --timeout 900 --episodes 30 --concurrency 8 \
 #       --set max_steps=60 size=15 n_loops=1 min_loop_len=6 min_spawn_dist=6 \
 #       --trace /workspace/results/a2/trace
+#   ssh -p <port> root@<ip> bash /workspace/chase_mas/scripts/pod/setup_hf.sh   # pile bf16 (A4)
 #   scp -P <port> root@<ip>:/workspace/results/a1/{table.md,journal.jsonl} results/
 set -euo pipefail
 

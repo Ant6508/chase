@@ -25,7 +25,14 @@ start)
     fi
     mkdir -p "$DIR"
     cd "$REPO"
-    setsid nohup /workspace/venv/bin/python -u -m scripts.run_llm "$@" \
+    # la pile bf16 (A4) a son propre venv, préparé par setup_hf.sh ; segments extensibles :
+    # le cache KV grandit à chaque pas, et une campagne dure des dizaines d'heures
+    PY=/workspace/venv/bin/python
+    case " $* " in *" --backend transformers "*)
+        PY=/workspace/venv-a4/bin/python
+        export PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True ;;
+    esac
+    setsid nohup "$PY" -u -m scripts.run_llm "$@" \
         --base-url http://127.0.0.1:1234/v1 \
         --journal "$DIR/journal.jsonl" --out "$DIR/table.md" \
         >> "$DIR/run.log" 2>&1 < /dev/null &

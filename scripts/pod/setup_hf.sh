@@ -15,7 +15,10 @@ TORCH_INDEX=${TORCH_INDEX:-https://download.pytorch.org/whl/cu128}
 
 [ -x "$VENV/bin/python" ] || python3 -m venv "$VENV"
 "$VENV/bin/pip" install -q --upgrade pip
-"$VENV/bin/python" -c "import torch" 2>/dev/null || "$VENV/bin/pip" install -q torch --index-url "$TORCH_INDEX"
+# torch absent, ou sans GPU (roue CPU, installation interrompue) : on le (ré)installe, hors du
+# cache pip, qui remplirait le disque du conteneur (~5 Go de roues CUDA)
+"$VENV/bin/python" -c "import torch; assert torch.cuda.is_available()" 2>/dev/null \
+    || "$VENV/bin/pip" install -q --no-cache-dir --force-reinstall torch --index-url "$TORCH_INDEX"
 "$VENV/bin/pip" install -q -r "$REPO/requirements.txt" -r "$REPO/requirements-a4.txt"
 "$VENV/bin/hf" download google/gemma-4-12B-it --local-dir "$MODEL_DIR" --exclude "*.gguf" > /dev/null
 # garde-fou : une roue CUDA trop récente pour le pilote laisse torch sans GPU

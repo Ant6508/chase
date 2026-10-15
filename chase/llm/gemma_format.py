@@ -83,20 +83,22 @@ def parse_completion(text: str) -> ParsedTurn:
     if rest.startswith(THINK_OPEN):
         body = rest[len(THINK_OPEN):]
         end = body.find(THINK_CLOSE)
-        thinking, rest = (body, "") if end < 0 else (body[:end], body[end + len(THINK_CLOSE):])
+        thinking, rest = (body, "") if end < 0 else (body[:end].strip(), body[end + len(THINK_CLOSE):])
     m = _CALL.search(rest)
     if m is None:
         return ParsedTurn(thinking, None, None, "pas d'appel d'outil")
     try:
         args = parse_arguments("{" + m.group(2) + "}")
-    except ValueError as exc:
+    except (ValueError, RecursionError) as exc:  # imbrication dégénérée : illisible, pas une exception
         return ParsedTurn(thinking, m.group(1), None, f"arguments illisibles : {exc}")
     return ParsedTurn(thinking, m.group(1), args)
 
 
 class _Reader:
     """Lecture récursive de la syntaxe native : objets à clés nues (ou entre <|"|>),
-    listes, chaînes entre <|"|>, nombres, true, false, null."""
+    listes, chaînes entre <|"|>, nombres, true, false, null. Syntaxe compacte, celle
+    qu'écrit le gabarit : les blancs ne sont tolérés qu'autour des clés nues ; ailleurs,
+    l'appel est illisible et le client relance."""
 
     _NUMBER = re.compile(r"-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?")
     _BARE_KEY = re.compile(r"[^:{}\[\],<]+")
@@ -163,8 +165,8 @@ class _Reader:
                 return items
         if self.peek(QUOTE):
             return self.string()
-        # le gabarit du GGUF écrit None, True et False à la Python, le gabarit canonique de
-        # Gemma 4 null, true et false : on accepte les deux
+        # le gabarit du GGUF écrit None à la Python (true et false restent en minuscules) ;
+        # le gabarit canonique de Gemma 4 écrit null : on accepte aussi None, True et False
         for word, val in (("true", True), ("false", False), ("null", None),
                           ("True", True), ("False", False), ("None", None)):
             if self.peek(word):

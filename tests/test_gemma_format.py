@@ -84,6 +84,23 @@ def test_unreadable_arguments_are_an_error_not_an_exception():
     assert turn.error.startswith("arguments illisibles")
 
 
+def test_closed_thinking_loses_the_line_break_the_template_writes_before_its_end():
+    """LM Studio rendait la pensée sans blanc final ; le gabarit écrit un saut de ligne
+    avant <channel|>."""
+    turn = gf.parse_completion(gf.THINK_OPEN + "Je pense.\n" + gf.THINK_CLOSE + CALL)
+    assert turn.thinking == "Je pense."
+
+
+def test_with_two_calls_the_first_one_wins_like_lm_studio():
+    second = CALL.replace("NORTH", "SOUTH")
+    assert gf.parse_completion(CALL + second).arguments["direction"] == "NORTH"
+
+
+def test_degenerate_nesting_is_an_error_not_an_exception():
+    turn = gf.parse_completion("<|tool_call>call:move{x:" + "[" * 5000 + "]" * 5000 + "}<tool_call|>")
+    assert turn.arguments is None and turn.error.startswith("arguments illisibles")
+
+
 @pytest.mark.parametrize("text, value", [
     ("{a:true,b:false,c:null}", {"a": True, "b": False, "c": None}),
     ("{a:True,b:False,c:None}", {"a": True, "b": False, "c": None}),
@@ -115,5 +132,5 @@ def test_reading_inverts_the_template_on_a2_calls():
         full = gf.template().render(messages=conv, tools=tools, add_generation_prompt=False,
                                     enable_thinking=True, bos_token=gf.BOS)
         call = full[full.index(gf.CALL_OPEN):full.index(gf.CALL_CLOSE) + len(gf.CALL_CLOSE)]
-        turn = gf.parse_completion(gf.THINK_OPEN + r["thinking"] + gf.THINK_CLOSE + call)
+        turn = gf.parse_completion(gf.THINK_OPEN + r["thinking"] + "\n" + gf.THINK_CLOSE + call)
         assert (turn.name, turn.arguments, turn.thinking) == ("move", args, r["thinking"])

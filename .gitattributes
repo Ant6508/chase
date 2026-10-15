@@ -1,2 +1,6 @@
 # Les scripts shell tournent sur le pod (Linux) : bash refuse les fins de ligne CRLF
 *.sh text eol=lf
+
+# Gabarit de chat de gemma-4 copié octet pour octet du GGUF (empreinte vérifiée par
+# tests/test_gemma_format.py) : aucune conversion de fin de ligne
+chase/llm/gemma4_chat_template.jinja -text

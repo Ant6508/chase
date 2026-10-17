@@ -1,0 +1,21 @@
+{
+  "backend": "transformers",
+  "concurrency": 1,
+  "template": "031f45711a263bdb",
+  "passes": [
+    {
+      "played": 8,
+      "lost": 0,
+      "completion_tokens": 15976,
+      "wall_s": 1149.6912593292072,
+      "peak_gpu_gb": 22.99996042251587,
+      "reserved_gpu_gb": 23.09375
+    }
+  ],
+  "played": 8,
+  "wall_s": 1149.6912593292072,
+  "completion_tokens": 15976,
+  "tokens_per_s": 13.895904548601397,
+  "peak_gpu_gb": 22.99996042251587,
+  "reserved_gpu_gb": 23.09375
+}

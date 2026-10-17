@@ -1,0 +1,21 @@
+{
+  "backend": "lmstudio",
+  "concurrency": 8,
+  "template": "031f45711a263bdb",
+  "passes": [
+    {
+      "played": 200,
+      "lost": 0,
+      "completion_tokens": 483570,
+      "wall_s": 6416.072599345818,
+      "peak_gpu_gb": null,
+      "reserved_gpu_gb": null
+    }
+  ],
+  "played": 200,
+  "wall_s": 6416.072599345818,
+  "completion_tokens": 483570,
+  "tokens_per_s": 75.36853620535788,
+  "peak_gpu_gb": null,
+  "reserved_gpu_gb": null
+}

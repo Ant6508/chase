@@ -342,3 +342,22 @@ def test_a3_channel_example_is_a_valid_a3_message():
 def test_each_channel_arm_has_its_message_spec():
     assert MESSAGE_SPECS == {"A2": A2_SPEC, "A2p": A2_SPEC, "A3": A3_SPEC}
     assert set(MESSAGE_SPECS) == set(CHANNEL_ARMS)
+
+
+def test_the_latent_block_puts_the_slot_where_the_json_was():
+    from chase.llm.prompts import LATENT_SLOT
+    assert message_block(None, latent=True) == f"{MESSAGE_HEADER}\n{LATENT_SLOT}"
+
+
+def test_with_message_swaps_the_message_block_and_keeps_the_perception():
+    from chase.llm.prompts import LATENT_SLOT, with_message
+    user = "Tu es en C2a.3.\n\nDirections :\n- NORD : mur\n\n" + message_block('{"moi":"K1"}')
+    assert with_message(user, None) == user.replace('{"moi":"K1"}', NO_MESSAGE)
+    assert with_message(user, None, latent=True) == user.replace('{"moi":"K1"}', LATENT_SLOT)
+    assert with_message(with_message(user, None), '{"moi":"K1"}') == user
+
+
+def test_with_message_refuses_a_prompt_without_message_block():
+    from chase.llm.prompts import with_message
+    with pytest.raises(ValueError, match="bloc de message"):
+        with_message("Tu es en C2a.3.", None)

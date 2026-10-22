@@ -130,6 +130,10 @@ recherche."""
 MESSAGE_HEADER = "Message de ton coéquipier (écrit au pas précédent) :"
 NO_MESSAGE = "Aucun message reçu."
 
+# A4 : marqueur que le harnais remplace par les m vecteurs du message latent. Il ne passe
+# jamais par le tokenizer : le prompt est coupé autour de lui (gemma_format.encode_with_slot).
+LATENT_SLOT = "<<message latent>>"
+
 
 def system_prompt(arm: str) -> str:
     """A1 : le prompt de la campagne A1v3. A1bis : le même, plus les lieux. A2 : les
@@ -152,11 +156,22 @@ def system_prompt(arm: str) -> str:
     return body + _ANSWER_A2
 
 
-def message_block(rendered: str | None) -> str:
+def message_block(rendered: str | None, latent: bool = False) -> str:
     """Fin du prompt utilisateur en A2 : l'en-tête fixe, puis le message reçu tel que
     réécrit par `message.render`, ou son absence (premier pas, repli du coéquipier).
-    C'est l'emplacement où A4 injectera ses vecteurs."""
+    Avec `latent` (A4), le marqueur d'emplacement des vecteurs prend la place du JSON."""
+    if latent:
+        return f"{MESSAGE_HEADER}\n{LATENT_SLOT}"
     return f"{MESSAGE_HEADER}\n{NO_MESSAGE if rendered is None else rendered}"
+
+
+def with_message(user_prompt: str, rendered: str | None, latent: bool = False) -> str:
+    """Le prompt utilisateur d'un bras à canal, dont le bloc du message est remplacé par un
+    autre message, par son absence, ou par le marqueur d'A4. La perception ne change pas."""
+    perception, found, _ = user_prompt.rpartition(f"\n\n{MESSAGE_HEADER}\n")
+    if not found:
+        raise ValueError("ce prompt n'a pas de bloc de message")
+    return f"{perception}\n\n{message_block(rendered, latent)}"
 
 
 _DIRS = (Move.NORTH, Move.SOUTH, Move.EAST, Move.WEST)

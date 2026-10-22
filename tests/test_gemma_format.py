@@ -147,6 +147,13 @@ def test_values_are_written_like_the_model_writes_them(value, text):
     assert gf.format_value(value) == text
 
 
+def test_a_value_of_unknown_type_is_refused():
+    with pytest.raises(TypeError, match="valeur"):
+        gf.format_value(object())
+    with pytest.raises(TypeError, match="valeur"):
+        gf.format_value(b"x")
+
+
 def test_a_rebuilt_turn_reads_back_as_its_thinking_and_arguments():
     text, start = gf.completion_text("Je pense.\nEncore.", ARGS)
     # le modèle écrit null, là où CALL a le None du gabarit du GGUF

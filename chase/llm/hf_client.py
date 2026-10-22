@@ -41,6 +41,8 @@ class TransformersClient:
         vecteurs remplacent ; sans, il porte un message texte ou son absence."""
         text = render_prompt(system_prompt, user_prompt, [move_tool(A2_SPEC)])
         if latent is None:
+            if LATENT_SLOT in user_prompt:  # le texte du marqueur ne part jamais au modèle
+                raise ValueError("le prompt porte le marqueur du message latent, sans latent à injecter")
             return self._decide(self.engine.encode(text), None, _has_message)
         prompt_ids, start = encode_with_slot(self.engine.encode, text, LATENT_SLOT, len(latent),
                                              self.engine.pad_id)

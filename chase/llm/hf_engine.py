@@ -130,8 +130,13 @@ class HFEngine:
         `slot` injecte un message latent dans le prompt."""
         if slot is not None:
             start, vectors = slot
+            if vectors.ndim != 2 or vectors.shape[1] != self.model.config.hidden_size:
+                raise ValueError("les vecteurs doivent être de forme (m, hidden_size)")
             if start < 0 or start + len(vectors) > len(prompt_ids):
                 raise ValueError("l'emplacement du message sort du prompt")
+            if any(t != self.pad_id for t in prompt_ids[start:start + len(vectors)]):
+                raise ValueError("l'emplacement du message ne tombe pas sur du remplissage")
+            slot = (start, vectors.detach().clone())  # aucune référence au tenseur de l'appelant
         future: Future = Future()
         self._queue.put(_Request(list(prompt_ids), max_new_tokens, future, slot))
         while True:
@@ -145,6 +150,8 @@ class HFEngine:
                        slots: list[Slot | None] | None = None) -> list[Generation]:
         """Un lot ; en cas de manque de mémoire GPU, coupé en deux et rejoué."""
         slots = slots or [None] * len(prompts)
+        if len(slots) != len(prompts):
+            raise ValueError("il faut autant d'emplacements (ou None) que de prompts")
         try:
             return self._run(prompts, max_new_tokens, slots)
         except torch.OutOfMemoryError as exc:
@@ -176,6 +183,9 @@ class HFEngine:
         with torch.no_grad():
             embeds = self.model.get_input_embeddings()(ids.to(device))
             for row, (p, slot) in enumerate(zip(prompts, slots)):
+                # La pénalité de répétition voit les <pad> de remplissage à la place du message :
+                # voulu, le modèle ne génère jamais <pad>. Sous un message texte, la fenêtre
+                # de 64 tokens contient au contraire des tokens du JSON reçu.
                 if slot is not None:  # remplissage à gauche : le prompt commence à width - len(p)
                     start = width - len(p) + slot[0]
                     embeds[row, start:start + len(slot[1])] = slot[1].to(device, embeds.dtype)

@@ -207,14 +207,20 @@ def format_value(value) -> str:
         return "null"
     if isinstance(value, bool):
         return "true" if value else "false"
-    return json.dumps(value)
+    if isinstance(value, (int, float)):
+        return json.dumps(value)
+    raise TypeError(f"valeur de type {type(value).__name__} non écrivable dans la syntaxe native")
 
 
 def completion_text(thinking: str, arguments: dict, name: str = "move") -> tuple[str, int | None]:
     """Le tour d'une décision de LM Studio, reconstruit à partir de sa pensée et de ses
     arguments décodés (`raw_arguments`, dont l'ordre des clés est celui qu'a écrit le
     modèle), sans le token d'arrêt. Rend aussi la position, dans ce texte, du premier
-    caractère de la valeur de `message` (None sans `message`).
+    caractère de la valeur de `message` (None sans `message`). C'est une position en
+    caractères, pas en tokens : avec le tokenizer de gemma-4, le premier token de la valeur
+    est `:{`, à cheval sur la clé et la valeur (ou `<|"|>` pour un message écrit en
+    chaîne). Il faut donc passer par `char_to_token`, et ne jamais couper le texte à cet
+    endroit.
 
     Sur les 198 réponses bf16 du test d'équivalence, le texte reconstruit est celui des
     tokens générés dans 194 cas : les 4 autres répètent une clé de `candidates`, que le
@@ -235,7 +241,8 @@ def encode_with_slot(encode, text: str, slot: str, m: int, filler: int) -> tuple
     """Les tokens d'un prompt dont le marqueur `slot` reçoit m vecteurs : le texte d'avant
     le marqueur, m tokens de remplissage que le moteur remplace par les vecteurs, puis le
     texte d'après. Rend aussi l'indice du premier vecteur. Le marqueur doit figurer une
-    fois exactement."""
+    fois exactement. `encode` ne doit ajouter aucun token spécial : le texte porte déjà
+    <bos>."""
     before, found, after = text.partition(slot)
     if not found or slot in after:
         raise ValueError("le prompt doit contenir le marqueur d'emplacement une fois")

@@ -5,6 +5,8 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
+import pytest
+
 from chase.llm.client import move_tool
 from chase.llm.config import LLMConfig
 from chase.llm.gemma_format import CALL_CLOSE, CALL_OPEN, THINK_CLOSE, THINK_OPEN, render_prompt
@@ -33,13 +35,13 @@ class FakeEngine:
         self.budgets: list[int] = []
         self.slots: list = []
 
+    pad_id = 0
+
     def encode(self, text):
         return [ord(c) for c in text]
 
     def decode(self, ids):
         return "".join(chr(i) for i in ids)
-
-    pad_id = 0
 
     def generate(self, prompt_ids, max_new_tokens, slot=None):
         self.prompts.append(prompt_ids)
@@ -166,6 +168,14 @@ def test_latent_decision_without_latent_is_a_plain_a2_prompt():
     TransformersClient(CFG, engine).decide_latent("sys", "user")
     assert engine.prompts == [engine.encode(render_prompt("sys", "user", [move_tool(A2_SPEC)]))]
     assert engine.slots == [None]
+
+
+def test_latent_marker_without_latent_is_refused():
+    from chase.llm.prompts import LATENT_SLOT
+    engine = FakeEngine((_call(), "stop"))
+    with pytest.raises(ValueError, match="marqueur"):
+        TransformersClient(CFG, engine).decide_latent("sys", f"Message :\n{LATENT_SLOT}")
+    assert engine.prompts == []
 
 
 def test_latent_decision_accepts_any_message_but_requires_one():

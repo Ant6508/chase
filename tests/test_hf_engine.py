@@ -284,22 +284,50 @@ def test_injected_vectors_take_the_place_of_the_filler_tokens(engine, prompts):
     vectors = engine.model.get_input_embeddings()(torch.tensor(p[start:start + m])).detach()
     holed = p[:start] + [engine.pad_id] * m + p[start + m:]
     alone = engine.generate_batch([p], 6)[0]
+    assert engine.generate_batch([holed], 6)[0] != alone  # sans injection, le trou change tout
     assert engine.generate_batch([holed], 6, [(start, vectors)])[0] == alone
-    outs = engine.generate_batch([prompts[2], holed], 6, [None, (start, vectors)])
+    outs =engine.generate_batch([prompts[2], holed], 6, [None, (start, vectors)])
     assert outs[1] == alone
 
 
 def test_the_injected_vectors_change_the_generation(engine, prompts):
     p = prompts[0]
     start, m = len(p) - 40, 32
-    noise = torch.randn(m, engine.model.config.hidden_size) * 50
+    g = torch.Generator().manual_seed(0)
+    noise = torch.randn(m, engine.model.config.hidden_size, generator=g) * 50
     holed = p[:start] + [engine.pad_id] * m + p[start + m:]
-    assert engine.generate_batch([holed], 6, [(start, noise)])[0] != engine.generate_batch([p], 6)[0]
+    assert engine.generate_batch([holed], 6, [(start, noise)])[0] != engine.generate_batch([holed], 6)[0]
 
 
 def test_a_slot_outside_the_prompt_is_refused(engine, prompts):
     with pytest.raises(ValueError, match="emplacement"):
         engine.generate(prompts[0][:10], 2, slot=(5, torch.zeros(8, engine.model.config.hidden_size)))
+
+
+def test_one_dimensional_vectors_are_refused(engine, prompts):
+    p = prompts[0]
+    holed = p[:100] + [engine.pad_id] * 4 + p[104:]
+    with pytest.raises(ValueError, match="vecteurs"):
+        engine.generate(holed, 2, slot=(100, torch.zeros(engine.model.config.hidden_size)))
+
+
+def test_vectors_of_the_wrong_width_are_refused(engine, prompts):
+    p = prompts[0]
+    holed = p[:100] + [engine.pad_id] * 4 + p[104:]
+    with pytest.raises(ValueError, match="vecteurs"):
+        engine.generate(holed, 2, slot=(100, torch.zeros(4, engine.model.config.hidden_size + 1)))
+
+
+def test_a_slot_not_on_filler_tokens_is_refused(engine, prompts):
+    p = prompts[0]
+    holed = p[:100] + [engine.pad_id] * 4 + p[104:]
+    with pytest.raises(ValueError, match="emplacement"):
+        engine.generate(holed, 2, slot=(101, torch.zeros(4, engine.model.config.hidden_size)))
+
+
+def test_slots_must_match_the_prompts_in_number(engine, prompts):
+    with pytest.raises(ValueError, match="emplacements"):
+        engine.generate_batch(prompts[:2], 2, [None])
 
 
 def test_slots_follow_their_requests_when_a_batch_is_split(engine, prompts, monkeypatch):

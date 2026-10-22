@@ -15,8 +15,9 @@ import time
 from ..moves import Move
 from .client import LLMCallResult, _clean, accept_message, move_tool
 from .config import LLMConfig
-from .gemma_format import parse_completion, render_prompt
-from .message import MessageSpec
+from .gemma_format import encode_with_slot, parse_completion, render_prompt
+from .message import A2_SPEC, MessageSpec
+from .prompts import LATENT_SLOT
 
 
 class TransformersClient:
@@ -31,12 +32,29 @@ class TransformersClient:
                message_spec: MessageSpec | None = None) -> LLMCallResult:
         prompt_ids = self.engine.encode(render_prompt(system_prompt, user_prompt,
                                                       [move_tool(message_spec)]))
+        return self._decide(prompt_ids, None, lambda args: accept_message(args, message_spec))
+
+    def decide_latent(self, system_prompt: str, user_prompt: str, latent=None) -> LLMCallResult:
+        """Un tour d'A4 : le prompt et l'outil d'A2, et la validation d'A4 (spec A4, § La
+        validation) : l'appel doit avoir un argument `message`, sans schéma à respecter.
+        Avec `latent` (m vecteurs), le prompt utilisateur porte LATENT_SLOT, que les
+        vecteurs remplacent ; sans, il porte un message texte ou son absence."""
+        text = render_prompt(system_prompt, user_prompt, [move_tool(A2_SPEC)])
+        if latent is None:
+            return self._decide(self.engine.encode(text), None, _has_message)
+        prompt_ids, start = encode_with_slot(self.engine.encode, text, LATENT_SLOT, len(latent),
+                                             self.engine.pad_id)
+        return self._decide(prompt_ids, (start, latent), _has_message)
+
+    def _decide(self, prompt_ids: list[int], slot, accept) -> LLMCallResult:
+        """Tentatives, relances et repli communs ; `accept(arguments)` rend (message
+        validé, None) ou (None, motif du rejet)."""
         errors: list[str] = []
         last_thinking, last_raw, last_finish, last_ids = "", "", "", []
         for attempt in range(self.cfg.max_retries + 1):
             t0 = time.monotonic()
             try:
-                gen = self.engine.generate(prompt_ids, self.cfg.max_tokens)
+                gen = self.engine.generate(prompt_ids, self.cfg.max_tokens, slot=slot)
             except Exception as exc:
                 errors.append(f"génération en échec : {exc!r}")
                 continue
@@ -56,7 +74,7 @@ class TransformersClient:
                     continue
                 # JSON compact, comme la réécriture de LM Studio dans les traces
                 last_raw = json.dumps(turn.arguments, ensure_ascii=False, separators=(",", ":"))
-                message, problem = accept_message(turn.arguments, message_spec)
+                message, problem = accept(turn.arguments)
                 if problem is not None:
                     errors.append(f"message invalide : {problem}")
                     continue
@@ -92,3 +110,9 @@ class TransformersClient:
             attempt_errors=errors,
             completion_ids=last_ids,
         )
+
+
+def _has_message(arguments: dict) -> tuple[None, str | None]:
+    """Validation d'A4 : le déroulé latent part de la valeur de `message`, qui doit exister.
+    Le message texte n'est jamais transmis : il n'est pas rendu."""
+    return (None, None) if "message" in arguments else (None, "pas d'argument `message`")

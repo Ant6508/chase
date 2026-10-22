@@ -31,6 +31,7 @@ class FakeEngine:
         self.answers = list(answers)
         self.prompts: list[list[int]] = []
         self.budgets: list[int] = []
+        self.slots: list = []
 
     def encode(self, text):
         return [ord(c) for c in text]
@@ -38,8 +39,11 @@ class FakeEngine:
     def decode(self, ids):
         return "".join(chr(i) for i in ids)
 
-    def generate(self, prompt_ids, max_new_tokens):
+    pad_id = 0
+
+    def generate(self, prompt_ids, max_new_tokens, slot=None):
         self.prompts.append(prompt_ids)
+        self.slots.append(slot)
         self.budgets.append(max_new_tokens)
         text, finish = self.answers.pop(0)
         if isinstance(text, Exception):
@@ -140,3 +144,33 @@ def test_an_exception_after_generation_is_a_failed_attempt(monkeypatch):
     result = TransformersClient(CFG, engine).decide("sys", "user")
     assert result.move == Move.WEST and result.retries == 1
     assert result.attempt_errors == ["réponse illisible : RecursionError('trop profond')"]
+
+
+# --- A4 : decide_latent (sous-projet 2) -----------------------------------------
+
+def test_latent_decision_injects_the_vectors_in_place_of_the_slot():
+    from chase.llm.prompts import LATENT_SLOT
+    engine = FakeEngine((_call(), "stop"))
+    latent = [[0.5] * 4] * 3  # trois vecteurs : le faux moteur ne les lit pas
+    user = f"perception\n\nMessage :\n{LATENT_SLOT}"
+    result = TransformersClient(CFG, engine).decide_latent("sys", user, latent)
+    text = render_prompt("sys", user, [move_tool(A2_SPEC)])
+    before, _, after = text.partition(LATENT_SLOT)
+    assert engine.prompts == [engine.encode(before) + [0] * 3 + engine.encode(after)]
+    assert engine.slots == [(len(before), latent)]
+    assert result.move == Move.NORTH and result.message is None and not result.fallback
+
+
+def test_latent_decision_without_latent_is_a_plain_a2_prompt():
+    engine = FakeEngine((_call(), "stop"))
+    TransformersClient(CFG, engine).decide_latent("sys", "user")
+    assert engine.prompts == [engine.encode(render_prompt("sys", "user", [move_tool(A2_SPEC)]))]
+    assert engine.slots == [None]
+
+
+def test_latent_decision_accepts_any_message_but_requires_one():
+    """Validation d'A4 : un message hors schéma passe, un appel sans message est relancé."""
+    engine = FakeEngine((_call(message=None), "stop"), (_call(message='<|"|>libre<|"|>'), "stop"))
+    result = TransformersClient(CFG, engine).decide_latent("sys", "user")
+    assert result.retries == 1 and not result.fallback
+    assert result.attempt_errors == ["message invalide : pas d'argument `message`"]

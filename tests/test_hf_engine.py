@@ -286,7 +286,7 @@ def test_injected_vectors_take_the_place_of_the_filler_tokens(engine, prompts):
     alone = engine.generate_batch([p], 6)[0]
     assert engine.generate_batch([holed], 6)[0] != alone  # sans injection, le trou change tout
     assert engine.generate_batch([holed], 6, [(start, vectors)])[0] == alone
-    outs =engine.generate_batch([prompts[2], holed], 6, [None, (start, vectors)])
+    outs = engine.generate_batch([prompts[2], holed], 6, [None, (start, vectors)])
     assert outs[1] == alone
 
 

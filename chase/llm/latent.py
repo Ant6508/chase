@@ -17,6 +17,10 @@ du précédent. En teacher forcing, on prend donc les états des positions `cut 
 `cut + n - 2` : le premier est exactement celui du déroulé, et le k-ième est celui que le
 déroulé approche. Le dépôt RecursiveMAS prend, lui, les états des tokens de la réponse,
 décalés d'une position par rapport à son propre déroulé.
+
+**Déroulé ou états lus.** La porte et la campagne font le message à partir du déroulé
+(`latent_rollout`) ; les états lus en teacher forcing (`sender_states`) restent la cible de
+l'entraînement du lien externe (spec, § Le lien externe).
 """
 
 from __future__ import annotations
@@ -48,7 +52,9 @@ def head_logits(model, hidden: torch.Tensor) -> torch.Tensor:
 
 def embed(model, ids: list[int]) -> torch.Tensor:
     """Plongements (1, L, H) : ceux de la couche d'entrée, facteur d'échelle compris."""
-    return model.get_input_embeddings()(torch.tensor([ids], device=model.device))
+    if not ids:  # une liste vide donnerait un tenseur float, puis une erreur obscure
+        raise ValueError("aucun token à plonger")
+    return model.get_input_embeddings()(torch.tensor([ids], dtype=torch.long, device=model.device))
 
 
 def sender_states(model, ids: list[int], cut: int, n: int) -> torch.Tensor:
@@ -61,6 +67,28 @@ def sender_states(model, ids: list[int], cut: int, n: int) -> torch.Tensor:
         return last_hidden(model, embed(model, ids[:cut - 1 + n]))[0, cut - 1:]
 
 
+def latent_rollout(model, inner, ids: list[int], cut: int, m: int) -> torch.Tensor:
+    """Les m états (m, H) du déroulé latent de l'émetteur depuis le préfixe `ids[:cut]` : le
+    premier est celui de la position cut - 1 (le premier de `sender_states`), chacun des
+    suivants vient de l'entrée que le lien interne a faite du précédent. Même calcul
+    qu'`autoregressive_latent_rollout` du dépôt, mais avec le cache KV : le dépôt refait une
+    passe complète par pas, soit environ 30 s par message sur un préfixe de 4 400 tokens."""
+    if not 0 < cut <= len(ids):
+        raise ValueError("la coupure doit tomber dans le tour")
+    if m < 1:
+        raise ValueError("le déroulé demande au moins un pas")
+    with torch.no_grad():
+        out = model.model(inputs_embeds=embed(model, ids[:cut]), use_cache=True)
+        h = out.last_hidden_state[0, -1]
+        states = [h]
+        for _ in range(m - 1):
+            x = inner(h.float()).to(model.dtype)[None, None]  # une seule position
+            out = model.model(inputs_embeds=x, past_key_values=out.past_key_values, use_cache=True)
+            h = out.last_hidden_state[0, -1]
+            states.append(h)
+        return torch.stack(states)
+
+
 def prompt_embeds(model, ids: list[int], slot: tuple[int, torch.Tensor] | None = None) -> torch.Tensor:
     """Plongements (1, L, H) d'un prompt ; avec `slot` (indice, m vecteurs), les vecteurs
     remplacent ceux des tokens de remplissage. Le résultat reste dérivable par rapport aux
@@ -70,6 +98,9 @@ def prompt_embeds(model, ids: list[int], slot: tuple[int, torch.Tensor] | None =
     if slot is None:
         return e
     start, vectors = slot
+    # hors du prompt, torch.cat donnerait sans bruit un prompt d'une autre longueur
+    if start < 0 or start + len(vectors) > len(ids):
+        raise ValueError("l'emplacement du message latent sort du prompt")
     vectors = vectors.to(e.device, e.dtype)[None]
     return torch.cat([e[:, :start], vectors, e[:, start + vectors.shape[1]:]], dim=1)
 
@@ -78,10 +109,19 @@ def completion_loss(model, prompt: torch.Tensor, target_ids: list[int], chunk: i
     """Entropie croisée moyenne, par token, de la complétion `target_ids` après le prompt
     (1, P, H), en teacher forcing. Les logits sont calculés par morceaux de `chunk`
     positions et recalculés à la rétropropagation : ceux de 2 500 tokens sur 262 144 entrées
-    de vocabulaire ne tiendraient pas tous en mémoire."""
+    de vocabulaire ne tiendraient pas tous en mémoire.
+
+    Pour rétropropager une réponse de 2 500 tokens sur une A40, l'appelant doit en plus
+    activer le checkpointing de transformers
+    (`model.gradient_checkpointing_enable(gradient_checkpointing_kwargs={"use_reentrant": False})`)
+    et passer le modèle en `train()` : sinon, les activations des 48 couches ne tiennent pas
+    en mémoire."""
+    if not target_ids:
+        raise ValueError("complétion vide : pas de perte à calculer")
     with torch.no_grad():
-        rest = embed(model, target_ids[:-1])  # le dernier token n'est l'entrée de personne
-    h = last_hidden(model, torch.cat([prompt, rest], dim=1))[0, prompt.shape[1] - 1:]
+        # le dernier token n'est l'entrée de personne ; un seul token n'ajoute aucune entrée
+        rest = [embed(model, target_ids[:-1])] if len(target_ids) > 1 else []
+    h = last_hidden(model, torch.cat([prompt, *rest], dim=1))[0, prompt.shape[1] - 1:]
     target = torch.tensor(target_ids, device=h.device)
 
     def ce_sum(hidden, labels):
@@ -96,6 +136,8 @@ def inner_loss(model, adapter, ids: list[int], start: int) -> tuple[torch.Tensor
     """Perte du lien interne sur un tour : pour chaque token de la complétion (à partir de
     l'indice `start`), entre le lien appliqué à l'état de la position qui le précède et son
     plongement. Rend (perte, cosinus, MSE)."""
+    if not 0 < start < len(ids):  # sinon, le découpage donnerait des tranches vides ou décalées
+        raise ValueError("la complétion doit commencer dans le tour, après au moins un token")
     with torch.no_grad():
         e = embed(model, ids)
         h = last_hidden(model, e)[0, start - 1:-1]

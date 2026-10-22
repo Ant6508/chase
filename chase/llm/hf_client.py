@@ -44,9 +44,23 @@ class TransformersClient:
             if LATENT_SLOT in user_prompt:  # le texte du marqueur ne part jamais au modèle
                 raise ValueError("le prompt porte le marqueur du message latent, sans latent à injecter")
             return self._decide(self.engine.encode(text), None, _has_message)
+        self._check_latent(latent)
         prompt_ids, start = encode_with_slot(self.engine.encode, text, LATENT_SLOT, len(latent),
                                              self.engine.pad_id)
         return self._decide(prompt_ids, (start, latent), _has_message)
+
+    def _check_latent(self, latent) -> None:
+        """Le latent doit être (m, hidden_size), vérifié avant les tentatives : levée dans le
+        moteur, une erreur de forme serait rangée en « génération en échec », et chaque
+        décision finirait en repli au lieu de faire planter le programme. Sans torch, on lit
+        `ndim` et `shape` comme ceux d'un tenseur ; la largeur n'est vérifiée qu'avec un vrai
+        moteur (attribut `model`)."""
+        if getattr(latent, "ndim", None) != 2:
+            raise ValueError("le message latent doit être un tenseur 2-D (m, hidden_size)")
+        model = getattr(self.engine, "model", None)
+        if model is not None and latent.shape[1] != model.config.hidden_size:
+            raise ValueError(f"message latent de largeur {latent.shape[1]}, "
+                             f"{model.config.hidden_size} attendue")
 
     def _decide(self, prompt_ids: list[int], slot, accept) -> LLMCallResult:
         """Tentatives, relances et repli communs ; `accept(arguments)` rend (message

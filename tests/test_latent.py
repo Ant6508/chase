@@ -68,18 +68,43 @@ def test_completion_loss_is_the_mean_cross_entropy_of_the_target_tokens(model):
             assert torch.allclose(ours, ref, atol=1e-5)
 
 
+def _receiver_grad(model, v0, chunk):
+    v = v0.clone().requires_grad_(True)
+    prompt = latent.prompt_embeds(model, IDS[:10] + [0] * 4 + IDS[14:40], (10, v))
+    latent.completion_loss(model, prompt, IDS[40:], chunk=chunk).backward()
+    return v.grad
+
+
 def test_the_receiver_loss_reaches_the_injected_vectors_not_the_model(model):
+    torch.manual_seed(0)
+    v0 = torch.randn(4, model.config.hidden_size)
+    plain = _receiver_grad(model, v0, chunk=512)
     model.gradient_checkpointing_enable(gradient_checkpointing_kwargs={"use_reentrant": False})
     model.train()
     try:
-        v = torch.randn(4, model.config.hidden_size, requires_grad=True)
-        prompt = latent.prompt_embeds(model, IDS[:10] + [0] * 4 + IDS[14:40], (10, v))
-        latent.completion_loss(model, prompt, IDS[40:], chunk=7).backward()
+        checkpointed = _receiver_grad(model, v0, chunk=7)
     finally:
         model.gradient_checkpointing_disable()
         model.eval()
-    assert v.grad is not None and v.grad.abs().sum() > 0
+    assert checkpointed is not None and checkpointed.abs().sum() > 0
+    # le checkpointing et la taille des morceaux ne changent que la mémoire, pas le gradient
+    assert torch.allclose(checkpointed, plain, atol=1e-5)
     assert all(p.grad is None for p in model.parameters())
+
+
+def test_the_latent_guards_refuse_bad_indices(model):
+    with pytest.raises(ValueError):
+        latent.embed(model, [])
+    v = torch.zeros(4, model.config.hidden_size)
+    for start in (-1, len(IDS) - 3):
+        with pytest.raises(ValueError):
+            latent.prompt_embeds(model, IDS, (start, v))
+    with pytest.raises(ValueError):
+        latent.completion_loss(model, latent.embed(model, IDS[:10]), [])
+    adapter = Adapter(model.config.hidden_size)
+    for start in (0, len(IDS)):
+        with pytest.raises(ValueError):
+            latent.inner_loss(model, adapter, IDS, start)
 
 
 def test_inner_loss_pairs_each_state_with_the_next_embedding(model):
@@ -97,3 +122,51 @@ def test_inner_loss_pairs_each_state_with_the_next_embedding(model):
     loss.backward()
     assert all(p.grad is not None for p in adapter.parameters())
     assert all(p.grad is None for p in model.parameters())
+
+
+# --- le déroulé latent ------------------------------------------------------------
+
+def _rollout_without_cache(model, inner, ids, cut, m):
+    """Le déroulé du dépôt (`autoregressive_latent_rollout`) : une passe complète par pas."""
+    with torch.no_grad():
+        e = latent.embed(model, ids[:cut])
+        states = []
+        for _ in range(m):
+            h = latent.last_hidden(model, e)[0, -1]
+            states.append(h)
+            e = torch.cat([e, inner(h.float()).to(e.dtype)[None, None]], dim=1)
+        return torch.stack(states)
+
+
+@pytest.fixture(scope="module")
+def inner(model):
+    torch.manual_seed(1)
+    return Adapter(model.config.hidden_size)
+
+
+def test_the_rollout_starts_at_the_first_sender_state(model, inner):
+    states = latent.latent_rollout(model, inner, IDS, cut=40, m=6)
+    assert states.shape == (6, model.config.hidden_size)
+    assert torch.allclose(states[0], latent.sender_states(model, IDS, cut=40, n=1)[0], atol=1e-5)
+
+
+def test_the_rollout_with_cache_is_the_rollout_without(tiny_gemma_dir, inner):
+    """En fp64 : en fp32, l'arrondi des deux chemins (1e-5 au premier pas réinjecté) est
+    amplifié à chaque pas par ce modèle et ce lien aléatoires, jusqu'à 1e-3 au sixième ;
+    en fp64, les deux déroulés sont identiques."""
+    model64 = latent.load_frozen(str(tiny_gemma_dir), device="cpu", dtype=torch.float64)
+    ours = latent.latent_rollout(model64, inner, IDS, cut=40, m=6)
+    assert ours.dtype == torch.float64
+    assert torch.allclose(ours, _rollout_without_cache(model64, inner, IDS, 40, 6), atol=1e-4)
+
+
+def test_a_shorter_rollout_is_a_prefix_of_a_longer_one(model, inner):
+    long, short = (latent.latent_rollout(model, inner, IDS, cut=40, m=m) for m in (8, 3))
+    assert torch.allclose(long[:3], short, atol=1e-5)
+
+
+def test_the_rollout_accumulates_no_gradient(model, inner):
+    states = latent.latent_rollout(model, inner, IDS, cut=40, m=4)
+    assert not states.requires_grad
+    assert all(p.grad is None for p in model.parameters())
+    assert all(p.grad is None for p in inner.parameters())

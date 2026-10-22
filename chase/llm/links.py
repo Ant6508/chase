@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 from pathlib import Path
 
 import torch
@@ -77,17 +78,40 @@ def message(inner: Adapter, outer: CrossModelAdapter, states: torch.Tensor, m: i
 
 # --- fichiers -------------------------------------------------------------------
 
+def _atomic(path, write) -> None:
+    """`write(tmp)` écrit dans `path.tmp`, que `os.replace` met ensuite à la place de `path` :
+    un pod coupé en pleine écriture laisse l'ancien fichier entier, jamais un fichier tronqué."""
+    path = Path(path)
+    tmp = path.with_name(path.name + ".tmp")
+    try:
+        write(tmp)
+        os.replace(tmp, path)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+
+
+def atomic_save(obj, path) -> None:
+    """`torch.save`, de façon atomique."""
+    _atomic(path, lambda tmp: torch.save(obj, tmp))
+
+
+def atomic_write_text(path, text: str) -> None:
+    """Un fichier texte UTF-8, écrit de façon atomique."""
+    _atomic(path, lambda tmp: tmp.write_text(text, encoding="utf-8"))
+
+
 def save_inner(adapter: Adapter, links_dir: str) -> None:
+    # la configuration d'abord : un adapter.pt présent est complet, et sa configuration aussi
     out = Path(links_dir) / "inner"
     out.mkdir(parents=True, exist_ok=True)
-    torch.save(adapter.state_dict(), out / "adapter.pt")
-    (out / "adapter_config.json").write_text(json.dumps({"adapter_type": INNER_TYPE}, indent=2),
-                                             encoding="utf-8")
+    atomic_write_text(out / "adapter_config.json", json.dumps({"adapter_type": INNER_TYPE}, indent=2))
+    atomic_save(adapter.state_dict(), out / "adapter.pt")
 
 
 def save_outer(adapter: CrossModelAdapter, links_dir: str) -> None:
     Path(links_dir).mkdir(parents=True, exist_ok=True)
-    torch.save(adapter.state_dict(), Path(links_dir) / "outer.pt")
+    atomic_save(adapter.state_dict(), Path(links_dir) / "outer.pt")
 
 
 def load_inner(links_dir: str, hidden_size: int, device="cpu") -> Adapter:

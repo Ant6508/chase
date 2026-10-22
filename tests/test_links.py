@@ -65,6 +65,38 @@ def test_links_round_trip_and_fingerprint(tmp_path):
     assert links.fingerprint(str(tmp_path)) != first
 
 
+def test_writes_are_atomic_and_leave_no_temporary_file(tmp_path, monkeypatch):
+    links.atomic_write_text(tmp_path / "a.json", '{"x": 1}')
+    links.atomic_save({"w": torch.ones(2)}, tmp_path / "w.pt")
+    assert (tmp_path / "a.json").read_text(encoding="utf-8") == '{"x": 1}'
+    assert torch.equal(torch.load(tmp_path / "w.pt")["w"], torch.ones(2))
+    links.save_inner(links.Adapter(8), str(tmp_path))
+    links.save_outer(links.CrossModelAdapter(8, 8), str(tmp_path))
+    assert not list(tmp_path.rglob("*.tmp"))
+    # une écriture interrompue laisse l'ancien fichier entier
+    before = (tmp_path / "outer.pt").read_bytes()
+
+    def crash(obj, f):
+        open(f, "wb").write(b"moitie")
+        raise OSError("disque plein")
+
+    monkeypatch.setattr(links.torch, "save", crash)
+    with pytest.raises(OSError):
+        links.save_outer(links.CrossModelAdapter(8, 8), str(tmp_path))
+    assert (tmp_path / "outer.pt").read_bytes() == before
+    assert not list(tmp_path.rglob("*.tmp"))
+
+
+def test_the_inner_config_is_written_before_the_weights(tmp_path, monkeypatch):
+    """Un adapter.pt présent est complet, et sa configuration aussi."""
+    order = []
+    real = os.replace
+    monkeypatch.setattr(links.os, "replace", lambda src, dst: (order.append(os.path.basename(dst)),
+                                                               real(src, dst)))
+    links.save_inner(links.Adapter(8), str(tmp_path))
+    assert order == ["adapter_config.json", "adapter.pt"]
+
+
 REPO = os.environ.get("RECURSIVEMAS_REPO")
 
 

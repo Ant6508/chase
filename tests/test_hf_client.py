@@ -150,10 +150,21 @@ def test_an_exception_after_generation_is_a_failed_attempt(monkeypatch):
 
 # --- A4 : decide_latent (sous-projet 2) -----------------------------------------
 
+class FakeLatent:
+    """Ce que decide_latent lit d'un tenseur (ndim, shape, len), sans torch ; le faux moteur
+    ne lit pas les vecteurs."""
+
+    def __init__(self, *shape):
+        self.shape, self.ndim = shape, len(shape)
+
+    def __len__(self):
+        return self.shape[0]
+
+
 def test_latent_decision_injects_the_vectors_in_place_of_the_slot():
     from chase.llm.prompts import LATENT_SLOT
     engine = FakeEngine((_call(), "stop"))
-    latent = [[0.5] * 4] * 3  # trois vecteurs : le faux moteur ne les lit pas
+    latent = FakeLatent(3, 4)  # trois vecteurs
     user = f"perception\n\nMessage :\n{LATENT_SLOT}"
     result = TransformersClient(CFG, engine).decide_latent("sys", user, latent)
     text = render_prompt("sys", user, [move_tool(A2_SPEC)])
@@ -161,6 +172,23 @@ def test_latent_decision_injects_the_vectors_in_place_of_the_slot():
     assert engine.prompts == [engine.encode(before) + [0] * 3 + engine.encode(after)]
     assert engine.slots == [(len(before), latent)]
     assert result.move == Move.NORTH and result.message is None and not result.fallback
+
+
+def test_a_latent_of_the_wrong_shape_stops_the_program_before_any_attempt():
+    """Levée dans le moteur, l'erreur serait une « génération en échec » : la décision
+    finirait en repli au lieu de faire planter le programme."""
+    from chase.llm.prompts import LATENT_SLOT
+    user = f"Message :\n{LATENT_SLOT}"
+    engine = FakeEngine((_call(), "stop"))
+    for bad in (FakeLatent(3), FakeLatent(1, 3, 4), [[0.5] * 4] * 3):
+        with pytest.raises(ValueError, match="latent"):
+            TransformersClient(CFG, engine).decide_latent("sys", user, bad)
+    engine.model = SimpleNamespace(config=SimpleNamespace(hidden_size=8))  # un vrai moteur
+    with pytest.raises(ValueError, match="latent"):
+        TransformersClient(CFG, engine).decide_latent("sys", user, FakeLatent(3, 4))
+    assert engine.prompts == []
+    result = TransformersClient(CFG, engine).decide_latent("sys", user, FakeLatent(3, 8))
+    assert not result.fallback and len(engine.prompts) == 1
 
 
 def test_latent_decision_without_latent_is_a_plain_a2_prompt():

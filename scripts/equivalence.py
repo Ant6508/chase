@@ -136,7 +136,7 @@ def replay_record(situation: dict, result: LLMCallResult) -> dict:
     return record
 
 
-def _played_keys(path: Path) -> set[tuple[int, int, int]]:
+def _played_keys(path: Path, key_of=key) -> set[tuple]:
     """Clés déjà rejouées. Une dernière ligne tronquée (processus tué pendant l'écriture)
     est retirée du fichier ; une ligne illisible ailleurs est une erreur."""
     if not path.exists():
@@ -147,7 +147,7 @@ def _played_keys(path: Path) -> set[tuple[int, int, int]]:
         if not line.strip():
             continue
         try:
-            done.add(key(json.loads(line)))
+            done.add(key_of(json.loads(line)))
         except json.JSONDecodeError:
             if i != len(lines) - 1:
                 raise

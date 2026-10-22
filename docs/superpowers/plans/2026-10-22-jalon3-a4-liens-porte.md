@@ -33,6 +33,40 @@ Le code de ce plan a été écrit et passé une première fois dans une copie de
 5. **Gemma-4 plafonne ses logits** (`final_logit_softcapping` = 30). La perte par morceaux (`latent.head_logits`) applique ce plafonnement : sans lui, l'entropie croisée ne serait pas celle du modèle.
 6. **Le moteur à lots continus reste au plan 3**, par décision de l'utilisateur du 2026-10-22. La porte tourne donc sur le moteur actuel, par lots de 16 (37 tokens/s mesurés) : environ 12 h pour 3 × 203 décisions, au lieu des 2 à 3 h de la spec.
 
+## Exécution des tâches 1 à 12 (2026-10-22 et 23) : ce qui a changé
+
+Les tâches 1 à 11 ont été exécutées par sous-agents, avec une relecture de conformité et une relecture de qualité par tâche. Les relectures ont conduit à quatre commits de corrections (`acbb5c3`, `5e3687c`, `7c1a3f1`, `9e1a555`). **Pour les tâches 1 à 11, le code du dépôt fait foi** : les blocs ci-dessous sont ceux de départ. Résultat final : 471 tests verts dans `.venv-a4`, 406 dans `.venv` (13 sautés sans torch).
+
+**Deux décisions de conception, prises en cours d'exécution :**
+1. **La plage des états de l'émetteur s'arrête à la fin de la valeur de `message`** (décision du 2026-10-22, lecture littérale de la spec, « les 128 premiers tokens de la valeur »).
+   - Les états vont des positions `cut − 1` au dernier token de la valeur, et sont au plus 128. Avant, ils débordaient sur `,reasoning:…` dans 34 % des exemples.
+   - Sur A2, la longueur utile va de 34 à 128 (médiane 128). 66 % des exemples ont 128 états.
+   - À `m = 32`, rien ne change. À 64 et 128, L(m) a parfois moins de m vecteurs (`n_states` dans la mesure 1).
+2. **La porte construit le message L(32) par le déroulé latent avec cache KV** (`latent.latent_rollout`), comme en campagne (décision de l'utilisateur du 2026-10-22). Les états lus en teacher forcing restent la cible de l'entraînement du lien externe.
+   - La mesure 1 donne les deux variantes, pour mesurer l'écart entre entraînement et inférence sans génération supplémentaire : `L{m}` (les états lus, bornés à la valeur) et `D{m}` (le déroulé, toujours m vecteurs).
+   - Il n'y a qu'un déroulé de 128 pas par exemple : les k premiers états d'un déroulé de 128 pas sont ceux d'un déroulé de k pas.
+
+**Corrections de robustesse** (le détail est dans les messages des commits) :
+- **Le moteur et le client.** Le moteur vérifie la forme des vecteurs et leur emplacement : des `pad_id` seulement. Il copie les vecteurs. `decide_latent` vérifie la forme du latent avant les tentatives, et refuse un marqueur sans vecteurs.
+- **Le canal latent.** Gardes sur les entrées vides et hors bornes. Le checkpointing est obligatoire pour la perte du récepteur (docstring).
+- **Les écritures atomiques.** Elles couvrent les liens, `links.json` et le point de reprise du lien externe.
+- **Les reprises vérifiées.**
+  - Le cache compare les identifiants et la règle de la plage.
+  - Le point de reprise du lien externe compare sa configuration (identifiants, passes, graine, longueurs, empreinte du lien interne).
+  - Le rejeu et l'entropie croisée notent l'empreinte des liens dans leur méta avant de commencer.
+  - `report` refuse un rejeu ou une mesure faits avec d'autres liens.
+- **L'entraînement.**
+  - AdamW prend `betas=(0.9, 0.95)`, comme le dépôt.
+  - Les gradients sont remis à l'échelle sur une frontière impaire.
+  - Une mesure périodique trop proche d'une fin de passe est sautée.
+  - Réentraîner le lien interne efface l'ancien lien externe.
+  - `val_cosine` devient `val_cos_distance` (c'est 1 − cos).
+- **La chaîne sur le pod.**
+  - `a4_offline.sh` s'arrête si la campagne `a4maitre` tourne encore, si son journal n'a pas 30 épisodes, ou si le GPU est occupé (2 000 MiB ou plus).
+  - Elle saute le lien interne sur sa clé de `links.json`.
+  - Elle attend 60 s entre deux essais du rejeu.
+  - `job.sh` note le PID avec son heure de démarrage : un vieux fichier `pid` ne trompe plus après un redémarrage du pod.
+
 ## Ce qui reste fixé par la spec, et les précisions de ce plan
 
 - **Réglages des liens** : ceux du dépôt (AdamW, taux 5e-4, montée sur 10 pas puis cosinus, sans décroissance des poids, gradient écrêté à 1). Lien interne : une passe, cosinus plus 0,1 de MSE. Lien externe : deux passes, deux exemples par pas d'optimisation, `m` tiré parmi 8, 16, 32, 64 et 128.
@@ -3061,7 +3095,7 @@ Les tâches 13 à 16 engagent de l'argent. Chaque création ou redémarrage de p
 
 Avec les outils MCP RunPod (`get-capacity`, `list-gpu-types`), chercher une **A40 48 Go en Secure Cloud**. Annoncer à l'utilisateur :
 - le prix horaire relevé (de 0,49 à 0,59 $/h aux dernières campagnes) ;
-- l'estimation, environ **52 h de pod, soit environ 26 à 31 $** :
+- l'estimation, environ **53 h de pod, soit environ 26 à 32 $** :
 
   | Étape | Durée estimée |
   |---|---|
@@ -3071,7 +3105,7 @@ Avec les outils MCP RunPod (`get-capacity`, `list-gpu-types`), chercher une **A4
   | Cache des états de l'émetteur (2 500 passes) | environ 1 h |
   | Lien interne (environ 2 200 tours) | environ 1 h |
   | Lien externe (2 passes, environ 4 200 exemples, 6 mesures de validation) | 6 à 8 h |
-  | Entropie croisée (432 exemples, 8 conditions) | environ 1 h 15 |
+  | Entropie croisée (432 exemples, 13 conditions et un déroulé de 128 pas par exemple) | environ 2 h 15 |
   | Rejeu de la porte (609 décisions, lots de 16, 37 tokens/s) | environ 12 h |
 
 - le crédit : il restait environ 1,90 $ après le sous-projet 1. L'API ne le donne pas (`get-organization` répond 403) : le demander à l'utilisateur, et lui faire recharger au moins 35 $.
@@ -3163,18 +3197,21 @@ Après la fin de `setup_hf.sh` (`tail -n 1 /workspace/setup_hf.log` : `pile bf16
 ssh -p <port> root@<ip> 'export PATH=/root/.lmstudio/bin:$PATH; lms unload --all; nvidia-smi --query-gpu=memory.used --format=csv,noheader'
 ssh -p <port> root@<ip> 'cd /workspace/chase_mas; PY=/workspace/venv-a4/bin/python; T=/workspace/results/a4maitre/trace; E=/workspace/results/a4essai; mkdir -p $E; export PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True; \
   $PY -m scripts.a4_data examples --trace $T --out $E/examples.jsonl && \
-  head -n 40 $E/examples.jsonl > $E/few.jsonl && grep "\"split\": \"val\"" $E/examples.jsonl | head -n 8 >> $E/few.jsonl && \
+  $PY -c "import json,sys; r=[json.loads(l) for l in open(sys.argv[1], encoding=\"utf-8\")]; t=sorted((e for e in r[40:] if e[\"split\"]==\"train\"), key=lambda e: -len(e[\"receiver_turn\"][\"thinking\"])); [print(json.dumps(e, ensure_ascii=False)) for e in t[:3]]" $E/examples.jsonl > $E/few.jsonl && \
+  head -n 40 $E/examples.jsonl >> $E/few.jsonl && grep "\"split\": \"val\"" $E/examples.jsonl | head -n 8 >> $E/few.jsonl && \
   time $PY -m scripts.a4_data cache --examples $E/few.jsonl --trace $T --out $E/cache && \
   time $PY -m scripts.train_links inner --trace $T --out $E/links --limit 20 && \
   time $PY -m scripts.train_links outer --examples $E/few.jsonl --trace $T --cache $E/cache --links $E/links --limit 8 --epochs 1 --eval-every 8 && \
-  time $PY -m scripts.a4_gate ce --examples $E/few.jsonl --trace $T --cache $E/cache --links $E/links --out $E/ce.jsonl --limit 4' 2>&1 | tail -n 40
+  time $PY -m scripts.a4_gate ce --examples $E/few.jsonl --trace $T --cache $E/cache --links $E/links --out $E/ce.jsonl --limit 4 && \
+  time $PY -m scripts.a4_gate replay --situations results/jalon3_a4_porte/situations.jsonl --links $E/links --out $E/porte.jsonl --limit 2 --concurrency 2' 2>&1 | tail -n 40
 ```
 
 Expected :
 - `nvidia-smi` sous 1 000 MiB après le déchargement ;
 - chaque commande se termine sans erreur ;
-- les durées permettent d'extrapoler : cache, environ 1,4 s par exemple ; lien interne, environ 1,5 s par tour ; lien externe, environ 5 s par exemple, plus la mesure de validation ; entropie croisée, environ 10 s par exemple (8 conditions) ;
-- la mémoire de pointe tient dans la carte (`nvidia-smi` pendant le lien externe : moins de 45 Go).
+- les durées permettent d'extrapoler : cache, environ 1,4 s par exemple ; lien interne, environ 1,5 s par tour ; lien externe, environ 5 s par exemple, plus la mesure de validation ; entropie croisée, environ 18 s par exemple (13 conditions et un déroulé de 128 pas) ;
+- la mémoire de pointe tient dans la carte (`nvidia-smi` pendant le lien externe : moins de 45 Go). `few.jsonl` commence par les 3 exemples d'entraînement aux réponses les plus longues : `outer --limit 8` les prend, et le pic relevé est celui du pire cas. C'est important, car `train_outer` ne coupe pas un exemple qui manque de mémoire : la reprise rejouerait la même suite et retomberait sur le même exemple ;
+- le mini-rejeu de la porte (2 situations, 6 décisions, injection et déroulé en bf16 sur la carte) écrit 6 lignes dans `$E/porte.jsonl`, sans décision perdue.
 
 **Si une extrapolation dépasse nettement le tableau de la Task 13**, la donner à l'utilisateur avant de lancer la chaîne. Pour le lien externe, la molette de la spec (perte limitée aux 1 024 premiers tokens de pensée et à l'appel d'outil) coupe le coût environ de moitié. **Si le lien externe manque de mémoire**, réduire `chunk` dans `completion_loss` (512 → 256) avant toute autre chose.
 
@@ -3194,12 +3231,14 @@ ssh -p <port> root@<ip> 'grep "^===" /workspace/results/a4hors/run.log'
 ```
 
 Les lignes `===` datent chaque étape. À vérifier en route :
-- **le lien interne** : le cosinus moyen (`interne … cosinus`) baisse au fil des pas ;
+- **le lien interne** : la distance cosinus moyenne (`interne … distance cosinus`) baisse au fil des pas ;
 - **le lien externe** : l'entropie croisée d'entraînement baisse, et les lignes `validation à N exemples` donnent la meilleure valeur. Une validation qui monte dès la première mesure veut dire que le lien apprend par cœur : le noter pour le rapport ;
 - **l'entropie croisée** : `wc -l /workspace/results/a4/ce.jsonl` atteint 432 ;
 - **le rejeu de la porte** : `wc -l /workspace/results/a4/porte.jsonl` atteint 609 (203 × 3). Le fichier `porte.jsonl.meta.json` garde l'empreinte des liens et chaque passage.
 
-Une coupure (pod gelé, processus tué) se reprend avec la même commande `start`.
+Une coupure (pod gelé, processus tué) se reprend avec la même commande `start`. Seul le rejeu est relancé de lui-même : une panne passagère dans le lien externe ou l'entropie croisée arrête la chaîne. Il faut donc passer voir `job.sh status a4hors` régulièrement.
+
+**Ne jamais redéployer pendant un run.** `deploy.sh` efface `/workspace/chase_mas`, puis `setup.sh` recharge LM Studio sur le GPU. Pendant la campagne maître, cela casse des requêtes (replis) ; pendant la chaîne, cela prend environ 10 Go de GPU (manque de mémoire). Un correctif du code ne se déploie qu'avant la campagne, ou entre sa fin et `job.sh start a4hors`.
 
 **Une erreur CUDA persistante.** Le moteur survit à l'erreur, mais chaque requête suivante échoue aussitôt. Ces décisions sont perdues, pas écrites, et le rejeu sort en erreur ; `a4_offline.sh` le relance alors dans un nouveau processus, jusqu'à trois fois. Au-delà, la chaîne s'arrête sur `rejeu incomplet (essai 3)` : lire `run.log` avant de relancer.
 
@@ -3217,13 +3256,13 @@ Par `tar` à travers `ssh` : avec le protocole SFTP des versions récentes d'Ope
 echo "links/" >> .gitignore
 mkdir -p results/jalon3_a4_maitre results/jalon3_a4_porte links/a4
 ssh -p <port> root@<ip> 'tar -C /workspace/results/a4maitre -cf - journal.jsonl table.md run.log trace' | tar -C results/jalon3_a4_maitre -xf -
-ssh -p <port> root@<ip> 'tar -C /workspace/results/a4 -cf - ce.jsonl porte.jsonl porte.jsonl.meta.json' | tar -C results/jalon3_a4_porte -xf -
-ssh -p <port> root@<ip> 'tar -C /workspace/results/a4/links -cf - .' | tar -C links/a4 -xf -
+ssh -p <port> root@<ip> 'tar -C /workspace/results/a4 -cf - ce.jsonl ce.jsonl.meta.json porte.jsonl porte.jsonl.meta.json' | tar -C results/jalon3_a4_porte -xf -
+ssh -p <port> root@<ip> 'tar -C /workspace/results/a4/links --exclude outer_checkpoint.pt -cf - .' | tar -C links/a4 -xf -
 ssh -p <port> root@<ip> cat /workspace/results/a4hors/run.log > results/jalon3_a4_porte/chaine.log
 ssh -p <port> root@<ip> cat /workspace/venv-a4/VERSIONS.txt > results/jalon3_a4_porte/VERSIONS.txt
 cp links/a4/links.json results/jalon3_a4_porte/links.json
-ssh -p <port> root@<ip> 'cd /workspace/results && md5sum a4maitre/journal.jsonl a4/ce.jsonl a4/porte.jsonl a4/links/outer.pt a4/links/inner/adapter.pt'
-md5sum results/jalon3_a4_maitre/journal.jsonl results/jalon3_a4_porte/ce.jsonl results/jalon3_a4_porte/porte.jsonl links/a4/outer.pt links/a4/inner/adapter.pt
+ssh -p <port> root@<ip> 'cd /workspace/results && md5sum a4maitre/journal.jsonl a4/ce.jsonl a4/ce.jsonl.meta.json a4/porte.jsonl a4/links/outer.pt a4/links/inner/adapter.pt'
+md5sum results/jalon3_a4_maitre/journal.jsonl results/jalon3_a4_porte/ce.jsonl results/jalon3_a4_porte/ce.jsonl.meta.json results/jalon3_a4_porte/porte.jsonl links/a4/outer.pt links/a4/inner/adapter.pt
 ```
 
 Expected: les mêmes empreintes, deux à deux.
@@ -3249,7 +3288,8 @@ Ajouter à `results/jalon3_a4_porte.md` une section « Contexte » :
 - le pod (identifiant, carte, data center, prix), les dates et durées de chaque étape (lignes `===` de `chaine.log` et `run.log` de la campagne), le coût total ;
 - les versions (`VERSIONS.txt`, moteur de LM Studio), la révision du code (`/workspace/chase_mas/REVISION`), l'empreinte des liens ;
 - la reconstruction des tours des données maîtres (Task 14, Step 3) ;
-- les précisions de ce plan : positions des états de l'émetteur, validation d'A4 dans les trois conditions, tolérance d'un repli isolé, issues mortes renvoyées au plan 3, pénalité de répétition sous T et sous L ;
+- les précisions de ce plan : positions des états de l'émetteur, bornées à la valeur de `message` ; message L(32) de la porte construit par le déroulé latent ; validation d'A4 dans les trois conditions ; tolérance d'un repli isolé ; issues mortes renvoyées au plan 3 ; pénalité de répétition sous T et sous L ;
+- l'écart entre entraînement et inférence, lu dans la mesure 1 : R(m) des états lus (L) contre R(m) du déroulé (D). Si D reste loin sous L, le lien interne ne comble pas l'écart du papier : c'est la première piste si la porte échoue, avant le lien dédié ;
 - la courbe hors ligne R(m) et ce qu'elle dit du deuxième point (spec : `m = 8` si L(8) reste à 10 points de L(32) au test de comportement du plan 3, sinon 128) ;
 - le témoin M : s'il récupère une part non nulle de l'écart, le lien transmet en partie un biais constant ; le dire.
 

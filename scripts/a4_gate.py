@@ -7,11 +7,20 @@ docs/superpowers/specs/2026-10-15-jalon3-a4-design.md, § La porte hors ligne.
     python -m scripts.a4_gate report --situations S --replay O --ce C --links L \\
         [--master results/jalon3_a4_maitre] --out results/jalon3_a4_porte.md
 
+**Le message latent** est celui de la campagne (spec, § L'émetteur) : depuis le tour de
+l'émetteur coupé avant la valeur de `message`, m pas de déroulé latent par le lien interne
+(`latent_rollout`), puis les deux liens (`Messenger.from_turn`). Les états lus en teacher
+forcing ne sont que la cible de l'entraînement du lien externe : la porte prédit le
+comportement de la campagne, donc elle passe par le déroulé.
+
 **Mesure 1, l'entropie croisée** (`ce`), sur les exemples de validation des données
 maîtres : la perte de la réponse du maître sous T (le JSON d'origine), N (aucun message),
-L(m) pour m = 8, 16, 32, 64 et 128, et M (à m = 32, le latent d'un autre exemple). Elle
-donne la part de l'écart récupérée, R(m) = (CE_N − CE_L) / (CE_N − CE_T). Diagnostic, hors
-de la règle.
+et, pour m = 8, 16, 32, 64 et 128, sous L(m) (les états lus du cache, bornés à la valeur
+du message : parfois moins de m vecteurs, d'où `n_states`) et sous D(m) (le déroulé,
+toujours m vecteurs) ; enfin M (à m = 32, les états lus d'un autre exemple). L et D côte à
+côte mesurent, sans génération, l'écart entre l'entraînement et l'inférence. Elle donne la
+part de l'écart récupérée, R(m) = (CE_N − CE_X) / (CE_N − CE_T). Diagnostic, hors de la
+règle.
 
 **Mesure 2, le comportement** (`select`, `replay`). Les 203 situations de la campagne A2 où
 seul le coéquipier voyait la cible au pas précédent (mesure (b) de msg_usage.py) : le
@@ -20,7 +29,13 @@ Chacune est rejouée sous T, N et L(32), en appels entrelacés, sur la pile bf16
 validation d'A4 dans les trois conditions (`TransformersClient.decide_latent`). Le tour de
 l'émetteur est reconstruit à partir de la trace. On compte les coups qui rapprochent de la
 case où le coéquipier voyait la cible. `replay` reprend un fichier interrompu ; une décision
-perdue sur une panne de la pile n'est pas écrite (comme `scripts.equivalence replay`).
+perdue sur une panne de la pile n'est pas écrite (comme `scripts.equivalence replay`), un
+repli du modèle l'est.
+
+**Les métas.** `ce` et `replay` notent leurs conditions dans `<out>.meta.json` avant de
+commencer (l'empreinte des liens ; la limite et les seeds de validation, ou la concurrence et
+le modèle) : une reprise dans d'autres conditions est refusée, et `report` refuse un fichier
+fait avec d'autres liens que ceux qu'il rapporte.
 
 **La règle, fixée d'avance** (`report`). La campagne m = 32 est lancée si :
 1. L(32) rapproche plus souvent que N (McNemar exact, bilatéral, p < 0,05) ;
@@ -43,8 +58,9 @@ from pathlib import Path
 
 from chase.config import ChaseConfig
 from chase.env import ChaseEnv
+from chase.llm.client import move_tool
 from chase.llm.config import LLMConfig
-from chase.llm.message import count_tokens, load_tokenizer
+from chase.llm.message import A2_SPEC, count_tokens, load_tokenizer
 from chase.llm.prompts import system_prompt, with_message
 from chase.moves import Move
 from scripts.a4_data import HF_MODEL_DIR, load_cache, receiver_tokens
@@ -112,7 +128,8 @@ def user_prompt(situation: dict, condition: str) -> str:
 # --- le message latent ----------------------------------------------------------
 
 class Messenger:
-    """Le message latent d'un tour d'émetteur : états de l'émetteur, puis les deux liens."""
+    """Le message latent d'un tour d'émetteur : déroulé latent (ou états donnés), puis les
+    deux liens."""
 
     def __init__(self, model, tokenizer, links_dir: str, system: str, tools: list[dict]):
         from chase.llm import links as lk
@@ -128,17 +145,24 @@ class Messenger:
         with torch.no_grad():
             return lk.message(self.inner, self.outer, states.to(self.model.device), m, self.model.dtype)
 
-    def from_turn(self, sender: dict, m: int):
-        from chase.llm.latent import sender_states
+    def rollout(self, sender: dict, m: int):
+        """Les m états du déroulé latent, depuis le tour coupé avant la valeur de `message`."""
+        from chase.llm.latent import latent_rollout
         from scripts.a4_data import sender_tokens
         ids, cut, _ = sender_tokens(self.tokenizer, self.system, self.tools, sender)
-        return self.from_states(sender_states(self.model, ids, cut, m), m)
+        return latent_rollout(self.model, self.inner, ids, cut, m)
+
+    def from_turn(self, sender: dict, m: int):
+        """Le message de la campagne : m pas de déroulé, puis les deux liens."""
+        return self.from_states(self.rollout(sender, m), m)
 
 
 # --- mesure 1 : l'entropie croisée ----------------------------------------------
 
 def mismatched(ids: list[str], seed: int = 0) -> dict[str, str]:
     """À chaque exemple, un autre exemple tiré au hasard (permutation sans point fixe)."""
+    if len(ids) < 2:  # un exemple seul serait apparié à lui-même : M ne témoignerait de rien
+        raise ValueError("le témoin M demande au moins deux exemples")
     order = random.Random(seed).sample(ids, len(ids))
     return {a: order[(k + 1) % len(order)] for k, a in enumerate(order)}
 
@@ -162,20 +186,33 @@ def ce_record(model, encode, filler: int, system: str, tools: list[dict], exampl
     out["T"] = loss(turn_["user_prompt"])
     out["N"] = loss(with_message(turn_["user_prompt"], None))
     latent_user = with_message(turn_["user_prompt"], None, latent=True)
+    read = states[example["id"]]
+    out["n_states"] = len(read)  # bornés à la valeur : L(m) a parfois moins de m vecteurs
     for m in LENGTHS:
-        out[f"L{m}"] = loss(latent_user, messenger.from_states(states[example["id"]], m))
+        out[f"L{m}"] = loss(latent_user, messenger.from_states(read, m))
+    # un seul déroulé : les k premiers états d'un déroulé de 128 sont ceux d'un déroulé de k
+    rolled = messenger.rollout(example["sender"], max(LENGTHS))
+    for m in LENGTHS:
+        out[f"D{m}"] = loss(latent_user, messenger.from_states(rolled, m))
     out[f"M{GATE_LENGTH}"] = loss(latent_user, messenger.from_states(states[other], GATE_LENGTH))
     return out
 
 
 def ce_summary(records: list[dict]) -> dict:
     """Entropies croisées par token (pondérées par la longueur des réponses), et R(m)."""
+    if not records:
+        raise ValueError("aucun exemple d'entropie croisée")
     tokens = sum(r["tokens"] for r in records)
-    keys = [k for k in records[0] if k not in ("id", "tokens")]
+    keys = [k for k in records[0] if k not in ("id", "tokens", "n_states")]
     mean = {k: sum(r[k] * r["tokens"] for r in records) / tokens for k in keys}
     gap = mean["N"] - mean["T"]
-    recovered = {k: (mean["N"] - mean[k]) / gap for k in keys if k[0] in "LM"} if gap else {}
-    return {"examples": len(records), "tokens": tokens, "ce": mean, "recovered": recovered}
+    recovered = {k: (mean["N"] - mean[k]) / gap for k in keys if k[0] in "LDM"} if gap else {}
+    out = {"examples": len(records), "tokens": tokens, "ce": mean, "recovered": recovered}
+    if gap < 0:  # le JSON gêne la réponse du maître au lieu de l'aider : R(m) n'a plus de sens
+        out["negative_gap"] = True
+    if all("n_states" in r for r in records):
+        out["short"] = {m: sum(r["n_states"] < m for r in records) for m in LENGTHS}
+    return out
 
 
 # --- mesure 2 : le comportement -------------------------------------------------
@@ -273,6 +310,44 @@ def _pct(k: int, n: int) -> str:
     return f"{_pct1(k / n)} ({k} / {n})"
 
 
+def _seeds(seeds: list[int]) -> str:
+    if len(seeds) > 1 and seeds == list(range(seeds[0], seeds[-1] + 1)):
+        return f"seeds {seeds[0]} à {seeds[-1]}"
+    return f"seed{'s' if len(seeds) > 1 else ''} {', '.join(map(str, seeds))}"
+
+
+def _ce_lines(ce: dict) -> list[str]:
+    """La mesure 1 : T, N et M dans un tableau, puis L(m) et D(m) côte à côte."""
+    where = f" ({_seeds(ce['val_seeds'])})" if ce.get("val_seeds") else ""
+    lines = ["", "## Mesure 1 : l'entropie croisée (diagnostic)", "",
+             f"{ce['examples']} exemples de validation des données maîtres{where}, {ce['tokens']} "
+             "tokens de réponse. Entropie croisée par token de la réponse du maître ; R est la part "
+             "de l'écart entre N et T récupérée."]
+    if ce.get("negative_gap"):
+        lines += ["", "**Attention : l'entropie croisée sous N est plus basse que sous T.** Le JSON "
+                  "d'A2 n'aide pas à prédire la réponse du maître : R(m) n'a pas de sens ici."]
+
+    def cell(k):
+        if k not in ce["ce"]:
+            return "— | —"
+        share = ce["recovered"].get(k)
+        return f"{_num(f'{ce['ce'][k]:.4f}')} | {'—' if share is None else _pct1(share)}"
+
+    lines += ["", "| Condition | Entropie croisée | R |", "|---|---|---|"]
+    lines += [f"| {k} | {cell(k)} |" for k in ce["ce"] if k[0] not in "LD"]
+    lengths = sorted({int(k[1:]) for k in ce["ce"] if k[0] in "LD"})
+    if lengths:
+        short = ce.get("short", {})
+        lines += ["", "L(m) : les états lus en teacher forcing, ceux de l'entraînement du lien externe, "
+                  "bornés à la valeur du message : un exemple dont la valeur est courte en a moins de "
+                  "m. D(m) : le déroulé latent de la campagne, toujours m vecteurs. L'écart entre "
+                  "les deux est celui entre l'entraînement et l'inférence.", "",
+                  "| m | L(m) : entropie croisée | L(m) : R | D(m) : entropie croisée | D(m) : R "
+                  "| Exemples où L(m) a moins de m vecteurs |", "|---|---|---|---|---|---|"]
+        lines += [f"| {m} | {cell(f'L{m}')} | {cell(f'D{m}')} | {short.get(m, '—')} |" for m in lengths]
+    return lines
+
+
 def report(situations: list[dict], records: list[dict], ce: dict | None, links_meta: dict,
            fingerprint: str, master_table: str | None = None) -> str:
     b = behavior(situations, records)
@@ -302,20 +377,15 @@ def report(situations: list[dict], records: list[dict], ce: dict | None, links_m
         f"{b['thinking']['L']:.0f} |",
         "",
         f"Dans la campagne A2, ces situations rapprochaient {_pct(b['a2'], n)}. Discordances "
-        f"entre L(32) et N : {b['b']} situations où seul L rapproche, {b['c']} où seul N rapproche.",
+        f"entre L(32) et N : {b['b']} situations où seul L rapproche, {b['c']} où seul N rapproche. "
+        "La pensée moyenne porte sur toutes les décisions, replis compris.",
         "",
         "| Critère | Seuil | Mesure | Rempli |",
         "|---|---|---|---|",
     ]
     lines += [f"| {c} | {s} | {m} | {'oui' if r else 'non'} |" for c, s, m, r in rows]
     if ce:
-        lines += ["", "## Mesure 1 : l'entropie croisée (diagnostic)", "",
-                  f"{ce['examples']} exemples de validation des données maîtres (seeds 224 à 229), "
-                  f"{ce['tokens']} tokens de réponse. Entropie croisée par token de la réponse du maître.",
-                  "", "| Condition | Entropie croisée | Part de l'écart récupérée |", "|---|---|---|"]
-        for k, v in ce["ce"].items():
-            share = ce["recovered"].get(k)
-            lines.append(f"| {k} | {_num(f'{v:.4f}')} | {'—' if share is None else _pct1(share)} |")
+        lines += _ce_lines(ce)
     if links_meta:
         best = links_meta.get("outer", {}).get("best") or {}
         lines += ["", "## Les liens", "",
@@ -334,6 +404,30 @@ def report(situations: list[dict], records: list[dict], ce: dict | None, links_m
 
 def _jsonl(path: str) -> list[dict]:
     return [json.loads(l) for l in Path(path).read_text(encoding="utf-8").splitlines() if l.strip()]
+
+
+def _read_meta(out) -> dict | None:
+    path = Path(str(out) + ".meta.json")
+    return json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+
+
+_LABELS = {"links": "les liens", "concurrency": "la concurrence", "limit": "la limite",
+           "val_seeds": "les seeds de validation"}
+
+
+def _check_meta(path: Path, meta: dict, keys: tuple[str, ...]) -> dict | None:
+    """Une reprise se fait dans les conditions de ses passages précédents (comme
+    `equivalence.check_same_options`). Rend l'ancienne méta, ou None."""
+    old = _read_meta(path)
+    if old is None:
+        if path.exists() and path.read_text(encoding="utf-8").strip():
+            raise SystemExit(f"{path} existe sans sa méta : impossible de vérifier ses conditions")
+        return None
+    for k in keys:
+        if old.get(k) != meta[k]:
+            raise SystemExit(f"{path} a été écrit avec {_LABELS[k]} {old.get(k)}, pas {meta[k]} : "
+                             "reprendre avec les mêmes, ou écrire dans un autre fichier")
+    return old
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -377,15 +471,22 @@ def main(argv: list[str] | None = None) -> int:
         from tokenizers import Tokenizer
 
         from chase.llm.latent import load_frozen
+        from chase.llm import links as lk
         system, tools, _ = read_trace(args.trace)
+        val = [e for e in _jsonl(args.examples) if e["split"] == "val"][:args.limit]
+        path = Path(args.out)
+        # les entrées d'abord : une reprise incohérente ne doit pas attendre le chargement du modèle
+        meta = {"links": lk.fingerprint(args.links), "limit": args.limit,
+                "val_seeds": sorted({e["seed"] for e in val})}
+        _check_meta(path, meta, ("links", "limit", "val_seeds"))
+        path.parent.mkdir(parents=True, exist_ok=True)
+        lk.atomic_write_text(Path(args.out + ".meta.json"), json.dumps(meta, indent=2))
+        done = _played_keys(path, lambda r: r["id"])  # retire une dernière ligne tronquée
         tokenizer = Tokenizer.from_file(str(Path(args.hf_model) / "tokenizer.json"))
         model = load_frozen(args.hf_model)
         messenger = Messenger(model, tokenizer, args.links, system, tools)
-        val = [e for e in _jsonl(args.examples) if e["split"] == "val"][:args.limit]
         states = load_cache(args.cache)
         other = mismatched([e["id"] for e in val])
-        path = Path(args.out)
-        done = {r["id"] for r in _jsonl(args.out)} if path.exists() else set()
         encode = lambda t: tokenizer.encode(t, add_special_tokens=False).ids  # noqa: E731
         filler = tokenizer.token_to_id("<pad>")
         for k, e in enumerate(v for v in val if v["id"] not in done):
@@ -401,21 +502,28 @@ def main(argv: list[str] | None = None) -> int:
         from scripts.run_llm import transformers_client
         load_tokenizer()  # avant les threads : truststore modifie ssl pour tout le processus
         system, tools, _ = read_trace(args.trace)
+        # l'émetteur est rendu avec ces outils et ce prompt, le récepteur avec ceux d'A2
+        # (`decide_latent`) : une autre trace ferait deux tours rendus différemment
+        if tools != [move_tool(A2_SPEC)] or system != system_prompt("A2"):
+            raise SystemExit(f"{args.trace} : le prompt système ou les outils ne sont pas ceux d'A2")
         situations = _jsonl(args.situations)[:args.limit]
-        meta_path = Path(args.out + ".meta.json")
-        fingerprint = lk.fingerprint(args.links)
-        old = json.loads(meta_path.read_text(encoding="utf-8")) if meta_path.exists() else None
-        if old is not None and old["links"] != fingerprint:
-            raise SystemExit(f"ce rejeu a été écrit avec les liens {old['links']}, pas {fingerprint}")
+        path = Path(args.out)
+        meta = {"links": lk.fingerprint(args.links), "concurrency": args.concurrency,
+                "hf_model": args.hf_model}
+        old = _check_meta(path, meta, ("links", "concurrency"))
+        meta["passes"] = (old or {}).get("passes", [])
+        # écrite avant le rejeu : un premier passage tué laisse de quoi vérifier sa reprise
+        path.parent.mkdir(parents=True, exist_ok=True)
+        lk.atomic_write_text(Path(args.out + ".meta.json"), json.dumps(meta, indent=2))
         client = transformers_client(replace(LLMConfig(), **A2_LLM), args.hf_model, args.concurrency)
         engine = client.engine
         messenger = Messenger(engine.model, engine.tokenizer, args.links, system, tools)
         latents = {(s["seed"], s["step"], s["pursuer"]): messenger.from_turn(s["sender"], GATE_LENGTH)
                    for s in situations}
         run = replay(situations, latents, client, system, args.out, args.concurrency)
-        passes = (old or {}).get("passes", []) + [run]
-        meta_path.write_text(json.dumps({"links": fingerprint, "concurrency": args.concurrency,
-                                         "passes": passes}, indent=2), encoding="utf-8")
+        if run["played"] or run["lost"]:  # une reprise sans rien à rejouer n'est pas un passage
+            meta["passes"].append(run)
+            lk.atomic_write_text(Path(args.out + ".meta.json"), json.dumps(meta, indent=2))
         print(json.dumps(run))
         if run["lost"]:
             print(f"{run['lost']} décisions perdues sur une panne de la pile : relancer la même "
@@ -424,12 +532,20 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     from chase.llm import links as lk
     from scripts.a4_data import arm_summary, compare_table
+    fingerprint = lk.fingerprint(args.links)
+    # le rapport porte sur ces liens : un rejeu ou une mesure faits avec d'autres est refusé
+    for name in filter(None, (args.replay, args.ce)):
+        meta = _read_meta(name)
+        if meta is None or meta.get("links") != fingerprint:
+            raise SystemExit(f"{name} a été écrit avec les liens {(meta or {}).get('links')}, "
+                             f"pas {fingerprint}")
     links_meta_path = Path(args.links) / "links.json"
     links_meta = json.loads(links_meta_path.read_text(encoding="utf-8")) if links_meta_path.exists() else {}
-    ce = ce_summary(_jsonl(args.ce)) if args.ce else None
+    ce = None
+    if args.ce:
+        ce = {**ce_summary(_jsonl(args.ce)), "val_seeds": _read_meta(args.ce)["val_seeds"]}
     master = compare_table(arm_summary(args.a2), arm_summary(args.master)) if args.master else None
-    text = report(_jsonl(args.situations), _jsonl(args.replay), ce, links_meta,
-                  lk.fingerprint(args.links), master)
+    text = report(_jsonl(args.situations), _jsonl(args.replay), ce, links_meta, fingerprint, master)
     Path(args.out).write_text(text, encoding="utf-8")
     print(text)
     return 0

@@ -59,7 +59,7 @@ def on_cpu(tiny_gemma_dir, monkeypatch):
     return str(tiny_gemma_dir)
 
 
-def test_the_offline_chain_runs_end_to_end(master, on_cpu, tmp_path):
+def test_the_offline_chain_runs_end_to_end(master, on_cpu, tmp_path, capsys):
     hf, trace, out = on_cpu, str(master / "trace"), tmp_path / "a4"
     examples, cache, links = str(out / "examples.jsonl"), str(out / "cache"), str(out / "links")
     assert a4_data.main(["examples", "--trace", trace, "--out", examples]) == 0
@@ -90,3 +90,30 @@ def test_the_offline_chain_runs_end_to_end(master, on_cpu, tmp_path):
                          "--a2", str(A2), "--out", report]) == 0
     text = Path(report).read_text(encoding="utf-8")
     assert "**Verdict" in text and "## Mesure 1" in text and "Données maîtres" in text
+
+    # relancée après une coupure, la chaîne ne refait rien de ce qui est fait (a4_offline.sh
+    # saute le lien interne dès que links.json le note)
+    assert '"inner"' in (Path(links) / "links.json").read_text(encoding="utf-8")
+    ce_lines = (out / "ce.jsonl").read_text(encoding="utf-8")
+    porte_lines, porte_meta = (Path(porte).read_text(encoding="utf-8"),
+                               Path(porte + ".meta.json").read_text(encoding="utf-8"))
+    history = meta["outer"]["history"]
+    capsys.readouterr()  # la sortie du premier passage
+    assert a4_data.main(["cache", "--examples", examples, "--trace", trace, "--out", cache,
+                         "--hf-model", hf]) == 0
+    assert "0 seeds écrites" in capsys.readouterr().out
+    assert train_links.main(["outer", "--examples", examples, "--trace", trace, "--cache", cache,
+                             "--links", links, "--hf-model", hf, "--limit", "2", "--epochs", "1",
+                             "--eval-every", "2"]) == 0
+    printed = capsys.readouterr().out
+    assert "reprise après" in printed and "validation à" not in printed
+    again = json.loads((Path(links) / "links.json").read_text(encoding="utf-8"))
+    assert again["outer"]["history"] == history
+    assert a4_gate.main(["ce", "--examples", examples, "--trace", trace, "--cache", cache,
+                         "--links", links, "--out", str(out / "ce.jsonl"), "--hf-model", hf,
+                         "--limit", "2"]) == 0
+    assert (out / "ce.jsonl").read_text(encoding="utf-8") == ce_lines
+    assert a4_gate.main(["replay", "--situations", situations, "--links", links, "--out", porte,
+                         "--hf-model", hf, "--concurrency", "3"]) == 0
+    assert Path(porte).read_text(encoding="utf-8") == porte_lines
+    assert Path(porte + ".meta.json").read_text(encoding="utf-8") == porte_meta

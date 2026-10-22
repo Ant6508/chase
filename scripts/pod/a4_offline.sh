@@ -19,6 +19,18 @@ step() { echo "=== $(date -u +%FT%TZ) $*"; }
 # le GPU est à la pile bf16 : LM Studio libère sa mémoire (sans effet s'il ne tourne pas)
 /root/.lmstudio/bin/lms unload --all 2>/dev/null || true
 
+# la chaîne part des données maîtres finies, sur un GPU libre : sinon, elle tournerait des
+# heures sur des données partielles, ou mourrait plus loin faute de mémoire
+fail() { echo "a4_offline : $*" >&2; exit 1; }
+if pgrep -f "journal $MASTER/journal.jsonl" > /dev/null; then
+    fail "la campagne a4maitre tourne encore : attendre sa fin (campaign.sh status a4maitre)"
+fi
+episodes=$(grep -c '"seed"' "$MASTER/journal.jsonl" 2>/dev/null || true)
+[ "${episodes:-0}" -eq 30 ] || fail "$MASTER/journal.jsonl compte ${episodes:-0} épisodes, 30 attendus"
+used=$(nvidia-smi --query-gpu=memory.used --format=csv,noheader,nounits | head -n 1) \
+    || fail "nvidia-smi ne répond pas"
+[ "$used" -lt 2000 ] || fail "le GPU utilise encore $used MiB (2 000 au plus) : qui l'occupe ?"
+
 step "exemples"
 "$PY" -u -m scripts.a4_data examples --trace "$MASTER/trace" --out "$OUT/examples.jsonl"
 
@@ -26,7 +38,8 @@ step "cache des états de l'émetteur"
 "$PY" -u -m scripts.a4_data cache --examples "$OUT/examples.jsonl" --trace "$MASTER/trace" \
     --out "$OUT/cache"
 
-if [ ! -f "$LINKS/inner/adapter.pt" ]; then
+# links.json note le lien interne en dernier, après ses poids : sa clé dit qu'il est fini
+if ! grep -q '"inner"' "$LINKS/links.json" 2>/dev/null; then
     step "lien interne"
     "$PY" -u -m scripts.train_links inner --trace "$MASTER/trace" --out "$LINKS"
 fi
@@ -51,5 +64,6 @@ for attempt in 1 2 3; do
         exit 0
     fi
     step "rejeu incomplet (essai $attempt)"
+    if [ "$attempt" -lt 3 ]; then sleep 60; fi  # laisser le pilote et le GPU se remettre
 done
 exit 1

@@ -134,3 +134,46 @@ def test_reading_inverts_the_template_on_a2_calls():
         call = full[full.index(gf.CALL_OPEN):full.index(gf.CALL_CLOSE) + len(gf.CALL_CLOSE)]
         turn = gf.parse_completion(gf.THINK_OPEN + r["thinking"] + "\n" + gf.THINK_CLOSE + call)
         assert (turn.name, turn.arguments, turn.thinking) == ("move", args, r["thinking"])
+
+
+# --- reconstruction d'un tour (sous-projet 2) ------------------------------------
+
+@pytest.mark.parametrize("value, text", [
+    (None, "null"), (True, "true"), (False, "false"), (3, "3"), (2.5, "2.5"),
+    ("C2a.3", '<|"|>C2a.3<|"|>'), ([], "[]"), ({}, "{}"),
+    ({"C12b": 4, "C7a": 1}, "{C12b:4,C7a:1}"),  # l'ordre des clés est gardé, pas trié
+])
+def test_values_are_written_like_the_model_writes_them(value, text):
+    assert gf.format_value(value) == text
+
+
+def test_a_rebuilt_turn_reads_back_as_its_thinking_and_arguments():
+    text, start = gf.completion_text("Je pense.\nEncore.", ARGS)
+    # le modèle écrit null, là où CALL a le None du gabarit du GGUF
+    assert text == gf.THINK_OPEN + "Je pense.\nEncore." + gf.THINK_CLOSE + CALL.replace("None", "null")
+    assert gf.parse_completion(text) == gf.ParsedTurn("Je pense.\nEncore.", "move", ARGS)
+    assert text[:start].endswith(",message:") and text[start:].startswith("{candidates:")
+
+
+@pytest.mark.parametrize("order", [("message", "direction", "reasoning"),
+                                   ("reasoning", "direction", "message")])
+def test_the_message_value_is_found_whatever_the_order_of_the_arguments(order):
+    args = {k: ARGS[k] for k in order}
+    text, start = gf.completion_text("", args)
+    assert list(gf.parse_completion(text).arguments) == list(order)
+    assert text[start:].startswith(gf.format_value(ARGS["message"]))
+
+
+def test_a_turn_without_message_has_no_message_position():
+    assert gf.completion_text("x", {"direction": "STAY", "reasoning": "r"})[1] is None
+
+
+def test_slot_prompt_puts_the_fillers_between_the_two_halves():
+    ids, start = gf.encode_with_slot(lambda t: [ord(c) for c in t], "ab<S>cd", "<S>", 3, 0)
+    assert (ids, start) == ([97, 98, 0, 0, 0, 99, 100], 2)
+
+
+@pytest.mark.parametrize("text", ["abcd", "a<S>b<S>c"])
+def test_slot_prompt_needs_exactly_one_marker(text):
+    with pytest.raises(ValueError, match="marqueur"):
+        gf.encode_with_slot(lambda t: list(t), text, "<S>", 3, 0)

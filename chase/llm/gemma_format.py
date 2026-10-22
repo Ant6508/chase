@@ -17,6 +17,7 @@ où ARGUMENTS suit la syntaxe native de Gemma 4 : clés sans guillemets, chaîne
 from __future__ import annotations
 
 import hashlib
+import json
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -189,3 +190,54 @@ def parse_arguments(s: str) -> dict:
     if not isinstance(out, dict):
         raise ValueError("les arguments ne sont pas un objet")
     return out
+
+
+# --- reconstruction d'un tour (jalon 3, A4, sous-projet 2) ----------------------
+
+def format_value(value) -> str:
+    """Une valeur dans la syntaxe native, telle que le modèle l'écrit : clés nues, chaînes
+    entre <|"|>, null, true et false en minuscules (le gabarit du GGUF, lui, écrirait None)."""
+    if isinstance(value, dict):
+        return "{" + ",".join(f"{k}:{format_value(v)}" for k, v in value.items()) + "}"
+    if isinstance(value, list):
+        return "[" + ",".join(format_value(v) for v in value) + "]"
+    if isinstance(value, str):
+        return QUOTE + value + QUOTE
+    if value is None:
+        return "null"
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    return json.dumps(value)
+
+
+def completion_text(thinking: str, arguments: dict, name: str = "move") -> tuple[str, int | None]:
+    """Le tour d'une décision de LM Studio, reconstruit à partir de sa pensée et de ses
+    arguments décodés (`raw_arguments`, dont l'ordre des clés est celui qu'a écrit le
+    modèle), sans le token d'arrêt. Rend aussi la position, dans ce texte, du premier
+    caractère de la valeur de `message` (None sans `message`).
+
+    Sur les 198 réponses bf16 du test d'équivalence, le texte reconstruit est celui des
+    tokens générés dans 194 cas : les 4 autres répètent une clé de `candidates`, que le
+    décodage JSON fusionne."""
+    head = THINK_OPEN + thinking + THINK_CLOSE + CALL_OPEN + f"call:{name}" + "{"
+    parts, start, pos = [], None, len(head)
+    for k, v in arguments.items():
+        key = ("," if parts else "") + f"{k}:"
+        if k == "message":
+            start = pos + len(key)
+        value = format_value(v)
+        parts.append(key + value)
+        pos += len(key) + len(value)
+    return head + "".join(parts) + "}" + CALL_CLOSE, start
+
+
+def encode_with_slot(encode, text: str, slot: str, m: int, filler: int) -> tuple[list[int], int]:
+    """Les tokens d'un prompt dont le marqueur `slot` reçoit m vecteurs : le texte d'avant
+    le marqueur, m tokens de remplissage que le moteur remplace par les vecteurs, puis le
+    texte d'après. Rend aussi l'indice du premier vecteur. Le marqueur doit figurer une
+    fois exactement."""
+    before, found, after = text.partition(slot)
+    if not found or slot in after:
+        raise ValueError("le prompt doit contenir le marqueur d'emplacement une fois")
+    head = encode(before)
+    return head + [filler] * m + encode(after), len(head)

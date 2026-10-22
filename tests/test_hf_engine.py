@@ -152,7 +152,7 @@ def test_concurrent_threads_are_batched_together(engine, prompts, monkeypatch):
     alone = [engine.generate_batch([p], 8)[0] for p in prompts]
     sizes = []
     run = engine._run
-    monkeypatch.setattr(engine, "_run", lambda ps, n: sizes.append(len(ps)) or run(ps, n))
+    monkeypatch.setattr(engine, "_run", lambda ps, n, slots=None: sizes.append(len(ps)) or run(ps, n, slots))
     results = [None] * 3
     threads = [threading.Thread(target=lambda i=i: results.__setitem__(i, engine.generate(prompts[i], 8)))
                for i in range(3)]
@@ -167,7 +167,7 @@ def test_concurrent_threads_are_batched_together(engine, prompts, monkeypatch):
 def test_each_request_keeps_its_own_token_budget(engine, prompts, monkeypatch):
     sizes = []
     run = engine._run
-    monkeypatch.setattr(engine, "_run", lambda ps, n: sizes.append(len(ps)) or run(ps, n))
+    monkeypatch.setattr(engine, "_run", lambda ps, n, slots=None: sizes.append(len(ps)) or run(ps, n, slots))
     results = [None] * 2
     threads = [threading.Thread(target=lambda i=i, n=n: results.__setitem__(i, engine.generate(prompts[i], n)))
                for i, n in ((0, 3), (1, 8))]
@@ -192,10 +192,10 @@ def test_out_of_memory_splits_the_batch_and_replays_it(engine, prompts, monkeypa
     alone = [engine.generate_batch([p], 4)[0] for p in prompts]
     run = engine._run
 
-    def tight(ps, n):
+    def tight(ps, n, slots=None):
         if len(ps) > 1:
             raise torch.OutOfMemoryError("plus de place")
-        return run(ps, n)
+        return run(ps, n, slots)
 
     monkeypatch.setattr(engine, "_run", tight)
     assert engine.generate_batch(prompts, 4) == alone
@@ -210,13 +210,13 @@ def test_out_of_memory_frees_the_failed_attempt_before_replaying(engine, prompts
     class Cache:  # tient la place du cache KV de la tentative ratée
         pass
 
-    def tight(ps, n):
+    def tight(ps, n, slots=None):
         if len(ps) > 1:
             cache = Cache()
             failed.append(weakref.ref(cache))
             raise torch.OutOfMemoryError("plus de place")
         assert all(ref() is None for ref in failed), "tentative ratée encore en mémoire"
-        return run(ps, n)
+        return run(ps, n, slots)
 
     monkeypatch.setattr(engine, "_run", tight)
     gc.disable()  # seul le décompte des références doit libérer la tentative
@@ -227,7 +227,7 @@ def test_out_of_memory_frees_the_failed_attempt_before_replaying(engine, prompts
 
 
 def test_a_failing_batch_fails_its_requests_not_the_engine(engine, prompts, monkeypatch):
-    monkeypatch.setattr(engine, "_run", lambda ps, n: (_ for _ in ()).throw(RuntimeError("panne")))
+    monkeypatch.setattr(engine, "_run", lambda ps, n, slots=None: (_ for _ in ()).throw(RuntimeError("panne")))
     with pytest.raises(RuntimeError, match="panne"):
         engine.generate(prompts[0], 2)
     monkeypatch.undo()
@@ -243,7 +243,7 @@ def test_a_persistent_cuda_error_does_not_kill_the_engine(engine, prompts, monke
         cleaned.set()
         raise RuntimeError("CUDA error: illegal memory access")
 
-    monkeypatch.setattr(engine, "_run", lambda ps, n: (_ for _ in ()).throw(RuntimeError("panne")))
+    monkeypatch.setattr(engine, "_run", lambda ps, n, slots=None: (_ for _ in ()).throw(RuntimeError("panne")))
     monkeypatch.setattr(torch.cuda, "empty_cache", sticky)
     with pytest.raises(RuntimeError, match="panne"):
         engine.generate(prompts[0], 2)
@@ -257,7 +257,7 @@ def test_a_persistent_cuda_error_does_not_kill_the_engine(engine, prompts, monke
 @pytest.mark.filterwarnings("ignore::pytest.PytestUnhandledThreadExceptionWarning")
 def test_a_dead_engine_makes_requests_fail_instead_of_hang(engine, prompts, monkeypatch):
     dead = HFEngine(engine.model, engine.tokenizer, poll_s=0.1)
-    monkeypatch.setattr(dead, "generate_batch", lambda ps, n: (_ for _ in ()).throw(SystemExit()))
+    monkeypatch.setattr(dead, "generate_batch", lambda ps, n, slots=None: (_ for _ in ()).throw(SystemExit()))
     with pytest.raises(RuntimeError, match="fil du moteur est mort"):
         dead.generate(prompts[0], 2)
 
@@ -272,3 +272,48 @@ def test_a_text_weight_missing_from_the_checkpoint_is_refused(tiny_dir, tmp_path
     save_file(weights, str(tmp_path / "model.safetensors"), metadata={"format": "pt"})
     with pytest.raises(ValueError, match="poids texte absents"):
         load_text_model(str(tmp_path), device="cpu", dtype=torch.float32)
+
+
+# --- message latent (sous-projet 2) --------------------------------------------
+
+def test_injected_vectors_take_the_place_of_the_filler_tokens(engine, prompts):
+    """Injecter les plongements des vrais tokens à leur place redonne la génération du
+    prompt d'origine, seul et dans un lot remplissage à gauche."""
+    p = prompts[0]
+    start, m = 1000, 32  # hors de la fenêtre de la pénalité (64 derniers tokens du prompt)
+    vectors = engine.model.get_input_embeddings()(torch.tensor(p[start:start + m])).detach()
+    holed = p[:start] + [engine.pad_id] * m + p[start + m:]
+    alone = engine.generate_batch([p], 6)[0]
+    assert engine.generate_batch([holed], 6, [(start, vectors)])[0] == alone
+    outs = engine.generate_batch([prompts[2], holed], 6, [None, (start, vectors)])
+    assert outs[1] == alone
+
+
+def test_the_injected_vectors_change_the_generation(engine, prompts):
+    p = prompts[0]
+    start, m = len(p) - 40, 32
+    noise = torch.randn(m, engine.model.config.hidden_size) * 50
+    holed = p[:start] + [engine.pad_id] * m + p[start + m:]
+    assert engine.generate_batch([holed], 6, [(start, noise)])[0] != engine.generate_batch([p], 6)[0]
+
+
+def test_a_slot_outside_the_prompt_is_refused(engine, prompts):
+    with pytest.raises(ValueError, match="emplacement"):
+        engine.generate(prompts[0][:10], 2, slot=(5, torch.zeros(8, engine.model.config.hidden_size)))
+
+
+def test_slots_follow_their_requests_when_a_batch_is_split(engine, prompts, monkeypatch):
+    p = prompts[0]
+    start, m = 1000, 32  # hors de la fenêtre de la pénalité (64 derniers tokens du prompt)
+    vectors = engine.model.get_input_embeddings()(torch.tensor(p[start:start + m])).detach()
+    holed = p[:start] + [engine.pad_id] * m + p[start + m:]
+    alone = [engine.generate_batch([q], 4)[0] for q in (prompts[1], p)]
+    run = engine._run
+
+    def tight(ps, n, slots=None):
+        if len(ps) > 1:
+            raise torch.OutOfMemoryError("plus de place")
+        return run(ps, n, slots)
+
+    monkeypatch.setattr(engine, "_run", tight)
+    assert engine.generate_batch([prompts[1], holed], 4, [None, (start, vectors)]) == alone

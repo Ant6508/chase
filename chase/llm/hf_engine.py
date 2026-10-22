@@ -47,11 +47,17 @@ class Generation:
     finish_reason: str    # "stop" (token d'arrêt émis) ou "length" (plafond atteint)
 
 
+# m vecteurs d'entrée qui remplacent, à partir de l'indice donné, les plongements des
+# tokens de remplissage du prompt (gemma_format.encode_with_slot) : le message latent d'A4
+Slot = tuple[int, torch.Tensor]
+
+
 @dataclass
 class _Request:
     prompt_ids: list[int]
     max_new_tokens: int
     future: Future
+    slot: Slot | None = None
 
 
 class LlamaRepeatPenalty(LogitsProcessor):
@@ -117,11 +123,17 @@ class HFEngine:
 
     # --- génération ---------------------------------------------------------------
 
-    def generate(self, prompt_ids: list[int], max_new_tokens: int) -> Generation:
+    def generate(self, prompt_ids: list[int], max_new_tokens: int,
+                 slot: Slot | None = None) -> Generation:
         """Bloquant, sûr entre threads : la requête rejoint le prochain lot. Si le fil du
-        moteur est mort (erreur CUDA persistante), lève au lieu d'attendre sans fin."""
+        moteur est mort (erreur CUDA persistante), lève au lieu d'attendre sans fin.
+        `slot` injecte un message latent dans le prompt."""
+        if slot is not None:
+            start, vectors = slot
+            if start < 0 or start + len(vectors) > len(prompt_ids):
+                raise ValueError("l'emplacement du message sort du prompt")
         future: Future = Future()
-        self._queue.put(_Request(list(prompt_ids), max_new_tokens, future))
+        self._queue.put(_Request(list(prompt_ids), max_new_tokens, future, slot))
         while True:
             try:
                 return future.result(timeout=self.poll_s)
@@ -129,10 +141,12 @@ class HFEngine:
                 if not self._worker.is_alive():
                     raise RuntimeError("le fil du moteur est mort : relancer le processus")
 
-    def generate_batch(self, prompts: list[list[int]], max_new_tokens: int) -> list[Generation]:
+    def generate_batch(self, prompts: list[list[int]], max_new_tokens: int,
+                       slots: list[Slot | None] | None = None) -> list[Generation]:
         """Un lot ; en cas de manque de mémoire GPU, coupé en deux et rejoué."""
+        slots = slots or [None] * len(prompts)
         try:
-            return self._run(prompts, max_new_tokens)
+            return self._run(prompts, max_new_tokens, slots)
         except torch.OutOfMemoryError as exc:
             if len(prompts) == 1:
                 raise
@@ -141,10 +155,12 @@ class HFEngine:
             traceback.clear_frames(exc.__traceback__)
         torch.cuda.empty_cache()
         half = len(prompts) // 2
-        return (self.generate_batch(prompts[:half], max_new_tokens)
-                + self.generate_batch(prompts[half:], max_new_tokens))
+        return (self.generate_batch(prompts[:half], max_new_tokens, slots[:half])
+                + self.generate_batch(prompts[half:], max_new_tokens, slots[half:]))
 
-    def _run(self, prompts: list[list[int]], max_new_tokens: int) -> list[Generation]:
+    def _run(self, prompts: list[list[int]], max_new_tokens: int,
+             slots: list[Slot | None] | None = None) -> list[Generation]:
+        slots = slots or [None] * len(prompts)
         device = self.model.device
         width = max(len(p) for p in prompts)
         ids = torch.full((len(prompts), width), self.pad_id, dtype=torch.long)
@@ -159,6 +175,10 @@ class HFEngine:
             processors.append(LlamaRepeatPenalty(prompts, self.repeat_penalty, self.repeat_last_n))
         with torch.no_grad():
             embeds = self.model.get_input_embeddings()(ids.to(device))
+            for row, (p, slot) in enumerate(zip(prompts, slots)):
+                if slot is not None:  # remplissage à gauche : le prompt commence à width - len(p)
+                    start = width - len(p) + slot[0]
+                    embeds[row, start:start + len(slot[1])] = slot[1].to(device, embeds.dtype)
             out = self.model.generate(inputs_embeds=embeds, attention_mask=mask.to(device),
                                       generation_config=config, logits_processor=processors)
         results = []
@@ -182,7 +202,8 @@ class HFEngine:
                     break
             try:
                 outs = self.generate_batch([r.prompt_ids for r in batch],
-                                           max(r.max_new_tokens for r in batch))
+                                           max(r.max_new_tokens for r in batch),
+                                           [r.slot for r in batch])
                 pairs = list(zip(batch, outs, strict=True))
             except Exception as exc:  # les requêtes échouent, pas le moteur
                 # les futures gardent l'exception : sans cela, son traceback garderait

@@ -131,7 +131,7 @@ class Messenger:
     def from_turn(self, sender: dict, m: int):
         from chase.llm.latent import sender_states
         from scripts.a4_data import sender_tokens
-        ids, cut = sender_tokens(self.tokenizer, self.system, self.tools, sender)
+        ids, cut, _ = sender_tokens(self.tokenizer, self.system, self.tools, sender)
         return self.from_states(sender_states(self.model, ids, cut, m), m)
 
 
@@ -319,7 +319,8 @@ def report(situations: list[dict], records: list[dict], ce: dict | None, links_m
     if links_meta:
         best = links_meta.get("outer", {}).get("best") or {}
         lines += ["", "## Les liens", "",
-                  f"- Lien interne : cosinus de validation {_num(f'{links_meta['inner']['val_cosine']:.4f}')}."
+                  "- Lien interne : distance cosinus de validation (1 − cos) "
+                  f"{_num(f'{links_meta['inner']['val_cos_distance']:.4f}')}."
                   if "inner" in links_meta else "- Lien interne : —",
                   f"- Lien externe : meilleure entropie croisée de validation (m = 32) "
                   f"{_num(f'{best.get('val_ce', float('nan')):.4f}')}, après {best.get('examples', '—')} "

@@ -160,10 +160,11 @@ def test_an_incomplete_replay_is_refused(situations):
 def test_the_report_states_the_verdict_and_the_offline_curve(situations):
     records = _records(situations, {"T": 186, "N": 130, "L": 170})
     ce = a4_gate.ce_summary([{"id": "a", "tokens": 10, "T": 1.0, "N": 2.0, "L32": 1.2, "M32": 2.0}])
-    text = a4_gate.report(situations, records, ce, {"inner": {"val_cosine": 0.2},
+    text = a4_gate.report(situations, records, ce, {"inner": {"val_cos_distance": 0.2},
                           "outer": {"best": {"val_ce": 1.2, "examples": 3000}}}, "abcd")
     assert "**Verdict : la porte est franchie.**" in text
     assert "| L32 | 1,2000 | 80,0 % |" in text and "Liens `abcd`" in text
+    assert "distance cosinus de validation (1 − cos) 0,2000" in text
     failed = a4_gate.report(situations, _records(situations, {"T": 186, "N": 130, "L": 131}), None, {}, "x")
     assert "n’est pas franchie" in failed and "lien dédié" in failed
 

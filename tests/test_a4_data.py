@@ -75,7 +75,26 @@ def test_a_message_that_does_not_match_the_sender_is_refused():
     records = [{**base, "step": 0, "message_out": '{"moi":"K1"}'},
                {**base, "step": 1, "pursuer": 1, "message_out": None, "message_in": '{"moi":"K2"}'}]
     with pytest.raises(ValueError, match="message reçu"):
-        a4_data.pairs(records)
+        a4_data.pairs(records, val_seeds=0)
+
+
+@pytest.mark.parametrize("sender", [None, {"fallback": True}, {"message_out": None}])
+def test_a_received_message_without_a_sender_message_is_refused(sender):
+    base = {"seed": 0, "pursuer": 0, "fallback": False, "user_prompt": "", "thinking": "",
+            "raw_arguments": "{}", "move": "STAY", "message_in": None, "message_out": '{"moi":"K1"}'}
+    records = [{**base, "step": 1, "pursuer": 1, "message_in": '{"moi":"K1"}'}]
+    if sender is not None:
+        records.append({**base, "step": 0, **sender})
+    with pytest.raises(ValueError, match="aucun message émis"):
+        a4_data.pairs(records, val_seeds=0)
+
+
+def test_the_split_needs_more_seeds_than_the_validation_takes():
+    records = [{"seed": s} for s in range(6)]
+    with pytest.raises(ValueError, match="seeds"):
+        a4_data.split_seeds(records)
+    assert a4_data.split_seeds(records, val_seeds=0) == (set(range(6)), set())
+    assert a4_data.split_seeds(records + [{"seed": 6}]) == ({0}, set(range(1, 7)))
 
 
 def test_receiver_prompt_with_the_latent_slot_keeps_fillers_in_place(a2, examples):
@@ -97,9 +116,23 @@ def test_turns_are_the_played_decisions_of_the_given_seeds(a2):
     assert not any(r["fallback"] for r in got)
 
 
-def test_the_summary_of_a2_is_the_one_of_its_report():
+def test_the_summary_of_a2_averages_the_thinking_of_played_decisions_only():
+    """Captures et positions par message : ceux du rapport d'A2. La pensée moyenne porte sur
+    les décisions jouées (2 455) ; le rapport d'A2 donne 2 528, replis compris."""
     s = a4_data.arm_summary(str(ROOT / "results" / "jalon2_a2"))
     assert (s["captures"], s["episodes"], round(s["thinking"]), round(s["message_tokens"])) == (18, 30, 2455, 138)
+
+
+def test_the_comparison_table_writes_numbers_the_french_way():
+    a2 = {"episodes": 30, "captures": 18, "decisions": 2732, "fallbacks": 68, "retried": 410,
+          "thinking": 2455.4, "message_tokens": 138.2}
+    empty = {"episodes": 0, "captures": 0, "decisions": 0, "fallbacks": 0, "retried": 0,
+             "thinking": 0.0, "message_tokens": 0.0}
+    lines = a4_data.compare_table(a2, empty).splitlines()
+    assert lines[0] == "| | A2 | Données maîtres |"
+    assert "| Replis | 68 (2,5 %) | 0 (—) |" in lines
+    assert "| Décisions relancées | 410 (15,0 %) | 0 (—) |" in lines
+    assert "| Pensée moyenne (tokens) | 2455 | 0 |" in lines and "| Captures | 18 / 30 | 0 / 0 |" in lines
 
 
 @needs_tokenizer
@@ -111,10 +144,43 @@ def test_the_cut_falls_right_after_the_message_key(a2, examples, tokenizer):
     system, tools, _ = a2
     seen = set()
     for e in examples[:300]:
-        ids, cut = a4_data.sender_tokens(tokenizer, system, tools, e["sender"])
+        ids, cut, _ = a4_data.sender_tokens(tokenizer, system, tools, e["sender"])
         pair = tuple(tokenizer.decode([i], skip_special_tokens=False) for i in ids[cut - 1:cut + 1])
         is_text = isinstance(json.loads(e["sender"]["raw_arguments"])["message"], str)
         assert pair == ((":", '<|"|>') if is_text else ("message", ":{"))
+        seen.add(is_text)
+    assert seen == {True, False}
+
+
+@needs_tokenizer
+def test_the_sender_range_stops_at_the_end_of_the_message_value(a2, examples, tokenizer):
+    """Les états gardés vont de cut - 1 au dernier token de la valeur : autant que de tokens
+    de la valeur, plus un. Ce dernier token ferme la valeur : « }, » pour un objet (le
+    tokenizer y réunit l'accolade et la virgule qui suit), le guillemet natif pour une
+    chaîne ; la suite du tour reprend sur `reasoning`."""
+    from chase.llm.gemma_format import QUOTE, format_value, render_prompt
+    system, tools, _ = a2
+    seen = set()
+    for e in examples:
+        message = json.loads(e["sender"]["raw_arguments"])["message"]
+        is_text = isinstance(message, str)
+        if is_text in seen or list(json.loads(e["sender"]["raw_arguments"]))[-1] != "reasoning":
+            continue
+        ids, cut, end = a4_data.sender_tokens(tokenizer, system, tools, e["sender"])
+        if end - cut >= 127:
+            continue
+        # compte indépendant : les tokens dont les caractères touchent la valeur
+        prompt = render_prompt(system, e["sender"]["user_prompt"], tools)
+        value = format_value(message)
+        a = len(prompt) + a4_data.turn(e["sender"])[1]
+        encoding = tokenizer.encode(prompt + a4_data.turn(e["sender"])[0], add_special_tokens=False)
+        touching = [k for k, (s, t) in enumerate(encoding.offsets) if s < a + len(value) and t > a]
+        assert touching == list(range(cut, end))
+        assert end - cut + 1 == len(touching) + 1 < a4_data.STATES
+        last = tokenizer.decode([ids[end - 1]], skip_special_tokens=False)
+        assert last == (QUOTE if is_text else "},")
+        after = tokenizer.decode(ids[end:end + 4], skip_special_tokens=False)
+        assert after.startswith(",reasoning" if is_text else "reasoning")
         seen.add(is_text)
     assert seen == {True, False}
 
@@ -132,7 +198,7 @@ def test_rebuilt_turns_are_the_tokens_the_bf16_stack_generated(tokenizer):
     assert (len(played), same_text, same_ids) == (198, 194, 190)
 
 
-def test_cache_round_trip_and_resume(a2, examples, tiny_gemma_dir, tmp_path):
+def test_cache_round_trip_and_resume(a2, examples, tiny_gemma_dir, tmp_path, monkeypatch):
     import torch
     from tokenizers import Tokenizer
 
@@ -143,8 +209,16 @@ def test_cache_round_trip_and_resume(a2, examples, tiny_gemma_dir, tmp_path):
     few = [e for e in examples if e["seed"] == 0][:2] + [e for e in examples if e["seed"] == 1][:1]
     assert a4_data.cache(few, system, tools, tok, model, str(tmp_path)) == 2
     assert a4_data.cache(few, system, tools, tok, model, str(tmp_path)) == 0  # reprise : rien à refaire
+    assert not list(tmp_path.glob("*.tmp"))
     loaded = a4_data.load_cache(str(tmp_path))
     assert set(loaded) == {e["id"] for e in few}
-    ids, cut = a4_data.sender_tokens(tok, system, tools, few[2]["sender"])
-    ref = sender_states(model, ids, cut, a4_data.STATES).to(torch.bfloat16)
-    assert torch.equal(loaded[few[2]["id"]], ref)
+    for e in few:
+        ids, cut, end = a4_data.sender_tokens(tok, system, tools, e["sender"])
+        ref = sender_states(model, ids, cut, min(a4_data.STATES, end - cut + 1)).to(torch.bfloat16)
+        assert torch.equal(loaded[e["id"]], ref)
+    # une reprise sur d'autres exemples, ou une autre règle, est refusée
+    with pytest.raises(ValueError, match="seed 0"):
+        a4_data.cache(few[:1] + few[2:], system, tools, tok, model, str(tmp_path))
+    monkeypatch.setattr(a4_data, "STATES", 64)
+    with pytest.raises(ValueError, match="seed 0"):
+        a4_data.cache(few, system, tools, tok, model, str(tmp_path))

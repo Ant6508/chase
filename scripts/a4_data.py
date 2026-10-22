@@ -17,9 +17,17 @@ Un exemple est une paire : le tour de l'émetteur au pas t, et la réponse compl
 récepteur au pas t + 1, qui avait reçu le message texte de ce tour. Le découpage se fait par
 seed : les 6 dernières seeds servent à la validation.
 
-`cache` calcule, sur la pile bf16, les 128 états de l'émetteur de chaque exemple
+`cache` calcule, sur la pile bf16, au plus 128 états de l'émetteur par exemple
 (`latent.sender_states`) : un fichier safetensors par seed, écrit d'un coup ; une reprise
-saute les seeds déjà écrites.
+saute les seeds déjà écrites, après avoir vérifié qu'elles portent les mêmes exemples et la
+même règle.
+
+**La plage des états** (spec : « les 128 premiers tokens de la valeur de `message` ») : on
+ne garde que les états dont le contexte s'arrête dans la valeur, des positions `cut - 1`
+(le préfixe, comme au déroulé) au dernier token de la valeur inclus, 128 au plus. Une
+valeur courte (33 tokens au minimum, 174 en médiane dans A2) donne donc moins de 128
+états : prendre les 128 déborderait sur `,reasoning:…`, que le récepteur ne reçoit pas en
+texte (34 % des exemples d'A2 avec la règle précédente).
 """
 
 from __future__ import annotations
@@ -31,7 +39,7 @@ import sys
 from collections import Counter
 from pathlib import Path
 
-from chase.llm.gemma_format import completion_text, encode_with_slot, render_prompt
+from chase.llm.gemma_format import completion_text, encode_with_slot, format_value, render_prompt
 from chase.llm.prompts import LATENT_SLOT
 from scripts.equivalence import read_trace
 
@@ -65,6 +73,8 @@ def check_reconstruction(records: list[dict], tokenizer) -> tuple[int, Counter]:
 def split_seeds(records: list[dict], val_seeds: int = VAL_SEEDS) -> tuple[set[int], set[int]]:
     """(seeds d'entraînement, seeds de validation) : les `val_seeds` dernières valident."""
     seeds = sorted({r["seed"] for r in records})
+    if val_seeds > 0 and len(seeds) <= val_seeds:  # sinon, aucune seed d'entraînement, sans bruit
+        raise ValueError(f"{len(seeds)} seeds : il en faut plus que les {val_seeds} de validation")
     cut = len(seeds) - val_seeds
     return set(seeds[:cut]), set(seeds[cut:])
 
@@ -81,6 +91,8 @@ def pairs(records: list[dict], val_seeds: int = VAL_SEEDS) -> list[dict]:
             continue
         s = by.get((r["seed"], r["step"] - 1, 1 - r["pursuer"]))
         if s is None or s["fallback"] or s["message_out"] is None:
+            if r["message_in"] is not None:  # un message reçu sans émetteur : trace incohérente
+                raise ValueError(f"seed {r['seed']}, pas {r['step']} : message reçu, mais aucun message émis")
             continue
         if r["message_in"] != s["message_out"]:
             raise ValueError(f"seed {r['seed']}, pas {r['step']} : le message reçu n'est pas celui émis")
@@ -101,15 +113,24 @@ def turns(records: list[dict], seeds: set[int]) -> list[dict]:
 
 # --- tokens ---------------------------------------------------------------------
 
-def sender_tokens(tokenizer, system: str, tools: list[dict], sender: dict) -> tuple[list[int], int]:
-    """Les tokens du tour complet de l'émetteur (prompt et réponse reconstruite), et
-    l'indice du premier token de la valeur de `message` : la coupure."""
+def sender_tokens(tokenizer, system: str, tools: list[dict], sender: dict) -> tuple[list[int], int, int]:
+    """(ids, cut, end) : les tokens du tour complet de l'émetteur (prompt et réponse
+    reconstruite), l'indice du premier token de la valeur de `message` (la coupure), et
+    l'indice qui suit son dernier token. Les états gardés vont de `cut - 1` à `end - 1` :
+    leur contexte s'arrête dans la valeur. À une virgule près : le dernier token d'une valeur
+    objet est « }, », où le tokenizer réunit l'accolade et la virgule qui suit."""
     prompt = render_prompt(system, sender["user_prompt"], tools)
     completion, start = turn(sender)
     if start is None:
         raise ValueError("ce tour n'a pas d'argument `message`")
     encoding = tokenizer.encode(prompt + completion, add_special_tokens=False)
-    return encoding.ids, encoding.char_to_token(len(prompt) + start)
+    # la valeur telle que `completion_text` l'écrit
+    value = format_value(json.loads(sender["raw_arguments"])["message"])
+    cut = encoding.char_to_token(len(prompt) + start)
+    last = encoding.char_to_token(len(prompt) + start + len(value) - 1)
+    if cut is None or last is None:
+        raise ValueError("la valeur de `message` ne tombe pas sur des tokens du tour")
+    return encoding.ids, cut, last + 1
 
 
 def receiver_tokens(encode, system: str, tools: list[dict], user: str, receiver: dict,
@@ -129,9 +150,11 @@ def receiver_tokens(encode, system: str, tools: list[dict], user: str, receiver:
 
 def cache(examples: list[dict], system: str, tools: list[dict], tokenizer, model, out_dir: str) -> int:
     """Écrit `states_<seed>.safetensors` pour chaque seed absente de `out_dir` : les états
-    (k, 128, H) en bf16, complétés de zéros, et la longueur utile de chacun. Rend le nombre
-    de seeds écrites."""
+    (k, STATES, H) en bf16, complétés de zéros, et la longueur utile de chacun (la plage de
+    `sender_tokens`, STATES au plus). Une seed déjà écrite n'est réutilisée que si elle porte
+    les mêmes exemples et la même règle. Rend le nombre de seeds écrites."""
     import torch
+    from safetensors import safe_open
     from safetensors.torch import save_file
 
     from chase.llm.latent import sender_states
@@ -141,19 +164,24 @@ def cache(examples: list[dict], system: str, tools: list[dict], tokenizer, model
     written = 0
     for seed in sorted({e["seed"] for e in examples}):
         path = out / f"states_{seed}.safetensors"
-        if path.exists():
-            continue
         group = [e for e in examples if e["seed"] == seed]
+        metadata = {"ids": json.dumps([e["id"] for e in group]), "states": str(STATES), "range": "valeur"}
+        if path.exists():
+            with safe_open(str(path), framework="pt") as f:
+                old = f.metadata()
+            if {k: old.get(k) for k in metadata} != metadata:
+                raise ValueError(f"seed {seed} : {path} a été écrit pour d'autres exemples ou une autre "
+                                 "règle ; changer de dossier de cache")
+            continue
         states = torch.zeros(len(group), STATES, model.config.hidden_size, dtype=torch.bfloat16)
         lengths = torch.zeros(len(group), dtype=torch.int64)
         for k, e in enumerate(group):
-            ids, cut = sender_tokens(tokenizer, system, tools, e["sender"])
-            h = sender_states(model, ids, cut, STATES)
+            ids, cut, end = sender_tokens(tokenizer, system, tools, e["sender"])
+            h = sender_states(model, ids, cut, min(STATES, end - cut + 1))
             states[k, :len(h)] = h.to("cpu", torch.bfloat16)
             lengths[k] = len(h)
         tmp = path.with_suffix(".tmp")
-        save_file({"states": states, "lengths": lengths}, str(tmp),
-                  metadata={"ids": json.dumps([e["id"] for e in group])})
+        save_file({"states": states, "lengths": lengths}, str(tmp), metadata=metadata)
         os.replace(tmp, path)  # un fichier présent est complet
         written += 1
         print(f"seed {seed} : {len(group)} exemples", flush=True)
@@ -170,14 +198,16 @@ def load_cache(cache_dir: str) -> dict:
             ids = json.loads(f.metadata()["ids"])
             states, lengths = f.get_tensor("states"), f.get_tensor("lengths")
         for k, i in enumerate(ids):
-            out[i] = states[k, :int(lengths[k])]
+            out[i] = states[k, :int(lengths[k])].clone()  # sinon, chaque tranche retient tout le fichier
     return out
 
 
 # --- comparaison non appariée avec A2 (le bonus de la spec) ----------------------
 
 def arm_summary(run_dir: str) -> dict:
-    """Agrégats d'un run d'A2 : journal (captures) et trace (pensée, replis, relances)."""
+    """Agrégats d'un run d'A2 : journal (captures) et trace (pensée, replis, relances). La
+    pensée moyenne porte sur les décisions jouées, sans les replis : 2 455 tokens pour A2,
+    dont le rapport donne 2 528, replis compris."""
     d = Path(run_dir)
     journal = [json.loads(l) for l in (d / "journal.jsonl").read_text(encoding="utf-8").splitlines()
                if l.strip()]
@@ -187,21 +217,30 @@ def arm_summary(run_dir: str) -> dict:
         "episodes": len(journal), "captures": sum(r["captured"] for r in journal),
         "decisions": len(records), "fallbacks": len(records) - len(played),
         "retried": sum(r["retries"] > 0 for r in records),
-        "thinking": sum(r["thinking_tokens"] for r in played) / len(played),
+        "thinking": sum(r["thinking_tokens"] for r in played) / max(1, len(played)),
         "message_tokens": (sum(r["message_tokens"] for r in played if r["message_out"])
                            / max(1, sum(1 for r in played if r["message_out"]))),
     }
 
 
+def _fr(x: float, digits: int) -> str:
+    """Un nombre en notation française : virgule décimale."""
+    return f"{x:.{digits}f}".replace(".", ",")
+
+
+def _share(k: int, n: int) -> str:
+    return f"{k} ({_fr(100 * k / n, 1)} %)" if n else f"{k} (—)"
+
+
 def compare_table(a2: dict, master: dict) -> str:
     rows = [("Captures", lambda s: f"{s['captures']} / {s['episodes']}"),
             ("Décisions", lambda s: str(s["decisions"])),
-            ("Replis", lambda s: f"{s['fallbacks']} ({100 * s['fallbacks'] / s['decisions']:.1f} %)"),
-            ("Décisions relancées", lambda s: f"{s['retried']} ({100 * s['retried'] / s['decisions']:.1f} %)"),
-            ("Pensée moyenne (tokens)", lambda s: f"{s['thinking']:.0f}"),
-            ("Positions par message", lambda s: f"{s['message_tokens']:.0f}")]
-    lines = ["| | A2, seeds 0 à 29 | Données maîtres, seeds 200 à 229 |", "|---|---|---|"]
-    lines += [f"| {name} | {f(a2)} | {f(master)} |".replace(".", ",") for name, f in rows]
+            ("Replis", lambda s: _share(s["fallbacks"], s["decisions"])),
+            ("Décisions relancées", lambda s: _share(s["retried"], s["decisions"])),
+            ("Pensée moyenne (tokens)", lambda s: _fr(s["thinking"], 0)),
+            ("Positions par message", lambda s: _fr(s["message_tokens"], 0))]
+    lines = ["| | A2 | Données maîtres |", "|---|---|---|"]
+    lines += [f"| {name} | {f(a2)} | {f(master)} |" for name, f in rows]
     return "\n".join(lines)
 
 

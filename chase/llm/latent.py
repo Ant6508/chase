@@ -15,8 +15,10 @@ déroulé (plan 3), le premier état est celui de la dernière position du préf
 et chaque état suivant vient d'une entrée que le lien interne a faite à partir
 du précédent. En teacher forcing, on prend donc les états des positions `cut - 1` à
 `cut + n - 2` : le premier est exactement celui du déroulé, et le k-ième est celui que le
-déroulé approche. Le dépôt RecursiveMAS prend, lui, les états des tokens de la réponse,
-décalés d'une position par rapport à son propre déroulé.
+déroulé approche. À l'entraînement et pour la mesure en teacher forcing, la plage s'arrête
+à la fin de la valeur (`a4_data.sender_tokens`) ; le déroulé, lui, fait toujours m pas. Le
+dépôt RecursiveMAS prend, lui, les états des tokens de la réponse, décalés d'une position
+par rapport à son propre déroulé.
 
 **Déroulé ou états lus.** La porte et la campagne font le message à partir du déroulé
 (`latent_rollout`) ; les états lus en teacher forcing (`sender_states`) restent la cible de

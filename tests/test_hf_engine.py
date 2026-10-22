@@ -35,21 +35,8 @@ A2_TRACE = ROOT / "results" / "jalon2_a2" / "trace"
 
 
 @pytest.fixture(scope="module")
-def tiny_dir(tmp_path_factory) -> Path:
-    cfg = json.loads((Path(HF_DIR) / "config.json").read_text(encoding="utf-8"))
-    text = cfg["text_config"]
-    text.update(hidden_size=64, intermediate_size=128, num_hidden_layers=6,
-                layer_types=text["layer_types"][:6], num_attention_heads=2,
-                num_key_value_heads=1, head_dim=32, global_head_dim=64)
-    cfg["vision_config"].update(mm_embed_dim=64, output_proj_dims=64)
-    cfg["audio_config"].update(hidden_size=32, audio_embed_dim=32, output_proj_dims=64)
-    out = tmp_path_factory.mktemp("tiny_gemma4")
-    (out / "config.json").write_text(json.dumps(cfg), encoding="utf-8")
-    torch.manual_seed(0)
-    model = transformers.AutoModelForCausalLM.from_config(transformers.AutoConfig.from_pretrained(out))
-    model.save_pretrained(out)
-    shutil.copy(Path(HF_DIR) / "tokenizer.json", out)
-    return out
+def tiny_dir(tiny_gemma_dir) -> Path:
+    return tiny_gemma_dir
 
 
 @pytest.fixture(scope="module")

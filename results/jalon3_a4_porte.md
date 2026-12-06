@@ -71,3 +71,28 @@ L(m) : les états lus en teacher forcing, ceux de l'entraînement du lien extern
 - **R(m) est plat** (40 à 42 % de m = 8 à m = 128), et **le témoin M32, le latent d'une autre situation, récupère autant que L32** (41,4 % contre 41,6 % ; L32 est meilleur que M32 sur 351 exemples sur 630, avec un écart moyen de 0,0001). Le lien transmet donc un biais constant (« une réponse avec message ressemble à ceci ») et presque aucun contenu propre à la situation.
 - **Au comportement, L(32) fait significativement moins bien que N** (65,5 % contre 74,4 %, 10 discordances contre 28, p = 0,0051). Le message latent ne renseigne pas le récepteur, il le perturbe. T reste nettement au-dessus de N (+14,3 points) : les situations testent bien quelque chose que le texte transmet.
 - Comme le problème est le contenu et non la longueur, l'essai de rattrapage prévu par la spec (lien dédié à m = 32, sans tirage de longueur) a peu de chances de franchir la porte. Le choix entre ce rattrapage et le rapport du résultat négatif reste à faire.
+
+## Conclusion : A4 est clos sur un résultat négatif
+
+**Décision de l'utilisateur (2026-12-06)** : on ne fait pas le rattrapage prévu par la spec (lien dédié à m = 32), et on ne lance pas de campagne A4 (plan 3). Le pod a été supprimé ; les liens entraînés sont conservés en local dans `links/a4`, ignoré par git.
+
+### Ce que le message latent fait au récepteur
+
+Sous L, le récepteur **invente un message de son coéquipier** : sa réflexion recopie un JSON au bon format (« Teammate's message: `{"moi":"C5a.6","cible":null,"candidates":{…}}` »), mais au contenu fabriqué ; quelques réflexions le disent « illisible ». Voici le premier champ `"cible"` écrit dans chaque réflexion. Le comptage se fait par motif, donc il est approximatif : il peut parfois attraper le brouillon du message que le récepteur va lui-même envoyer.
+
+| | Cible donnée | `"cible": null` | Pas de champ cible écrit |
+|---|---|---|---|
+| T | 57 | 6 | 140 |
+| L(32) | 0 | 68 | 135 |
+| N | 0 | 31 | 172 |
+
+Dans ces 203 situations, le coéquipier voyait pourtant la cible. Le lien a appris la forme d'un message, pas son contenu, ce qui concorde avec le témoin M à l'entropie croisée. C'est pire que pas de message du tout : sous N, le récepteur se sait sans information ; sous L, il croit en avoir une, fausse. D'où L(32) significativement sous N.
+
+### Part de nos choix et part du cadre
+
+- **Nos choix** :
+  - la perte (l'entropie croisée sur toute la réponse du maître, environ 2 500 tokens de pensée) laissait un raccourci : apprendre le style d'une réponse avec message. Aucun terme ne l'interdisait (un terme contrastif L contre M, ou une perte centrée sur le champ `cible`, l'aurait fait) ;
+  - environ 2 000 exemples d'entraînement, vus moins de deux fois ;
+  - aucune sonde intermédiaire pour dire où l'information se perd (émetteur, lien ou récepteur).
+- **Le cadre** : RecursiveMAS fait collaborer des agents qui partagent la même entrée et s'échangent du raisonnement. Ici l'information est asymétrique : le message doit porter un fait discret et privé, la case de la cible, que le texte transmet en quelques tokens.
+- **Portée pour le projet** : même un canal latent réussi aurait peu déplacé la courbe coût × performance. Le coût d'une décision est dominé par la pensée (environ 2 300 à 2 650 tokens), pas par le message (22 tokens pour A3, environ 140 pour A2). Et les captures dépendent peu de la communication (A1bis 16/30, A2 18/30, A3 16/30), le goulot étant la phase de capture.

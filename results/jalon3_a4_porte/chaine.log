@@ -1,0 +1,286 @@
+=== 2026-12-05T12:04:27Z exemples
+2352 exemples : 1722 d'entraînement, 630 de validation
+=== 2026-12-05T12:04:30Z cache des états de l'émetteur
+Loading weights:   0%|          | 0/677 [00:00<?, ?it/s]Loading weights:  42%|████▏     | 284/677 [00:00<00:00, 2838.30it/s]Loading weights:  84%|████████▍ | 568/677 [00:00<00:00, 2480.43it/s]Loading weights: 100%|██████████| 677/677 [00:00<00:00, 2877.50it/s]
+seed 200 : 40 exemples
+seed 201 : 42 exemples
+seed 202 : 34 exemples
+seed 203 : 68 exemples
+seed 204 : 116 exemples
+seed 205 : 104 exemples
+seed 206 : 78 exemples
+seed 207 : 38 exemples
+seed 208 : 50 exemples
+seed 209 : 26 exemples
+seed 210 : 42 exemples
+seed 211 : 44 exemples
+seed 212 : 114 exemples
+seed 213 : 106 exemples
+seed 214 : 72 exemples
+seed 215 : 104 exemples
+seed 216 : 96 exemples
+seed 217 : 118 exemples
+seed 218 : 52 exemples
+seed 219 : 118 exemples
+seed 220 : 42 exemples
+seed 221 : 20 exemples
+seed 222 : 114 exemples
+seed 223 : 84 exemples
+seed 224 : 110 exemples
+seed 225 : 112 exemples
+seed 226 : 118 exemples
+seed 227 : 102 exemples
+seed 228 : 94 exemples
+seed 229 : 94 exemples
+30 seeds écrites dans /workspace/results/a4/cache
+=== 2026-12-05T13:24:16Z lien interne
+Loading weights:   0%|          | 0/677 [00:00<?, ?it/s]Loading weights:  64%|██████▍   | 436/677 [00:00<00:00, 4343.65it/s]Loading weights: 100%|██████████| 677/677 [00:00<00:00, 3735.41it/s]
+interne 50/1813 distance cosinus 0.4743 (102 s)
+interne 100/1813 distance cosinus 0.2409 (203 s)
+interne 150/1813 distance cosinus 0.1622 (305 s)
+interne 200/1813 distance cosinus 0.1351 (421 s)
+interne 250/1813 distance cosinus 0.1150 (531 s)
+interne 300/1813 distance cosinus 0.1029 (643 s)
+interne 350/1813 distance cosinus 0.0944 (750 s)
+interne 400/1813 distance cosinus 0.0931 (853 s)
+interne 450/1813 distance cosinus 0.0861 (960 s)
+interne 500/1813 distance cosinus 0.0868 (1064 s)
+interne 550/1813 distance cosinus 0.0782 (1166 s)
+interne 600/1813 distance cosinus 0.0785 (1279 s)
+interne 650/1813 distance cosinus 0.0748 (1385 s)
+interne 700/1813 distance cosinus 0.0710 (1483 s)
+interne 750/1813 distance cosinus 0.0718 (1586 s)
+interne 800/1813 distance cosinus 0.0667 (1692 s)
+interne 850/1813 distance cosinus 0.0658 (1790 s)
+interne 900/1813 distance cosinus 0.0682 (1898 s)
+interne 950/1813 distance cosinus 0.0671 (1999 s)
+interne 1000/1813 distance cosinus 0.0639 (2112 s)
+interne 1050/1813 distance cosinus 0.0629 (2220 s)
+interne 1100/1813 distance cosinus 0.0628 (2318 s)
+interne 1150/1813 distance cosinus 0.0645 (2425 s)
+interne 1200/1813 distance cosinus 0.0646 (2543 s)
+interne 1250/1813 distance cosinus 0.0600 (2640 s)
+interne 1300/1813 distance cosinus 0.0617 (2735 s)
+interne 1350/1813 distance cosinus 0.0623 (2847 s)
+interne 1400/1813 distance cosinus 0.0633 (2950 s)
+interne 1450/1813 distance cosinus 0.0648 (3060 s)
+interne 1500/1813 distance cosinus 0.0639 (3163 s)
+interne 1550/1813 distance cosinus 0.0577 (3264 s)
+interne 1600/1813 distance cosinus 0.0607 (3378 s)
+interne 1650/1813 distance cosinus 0.0624 (3491 s)
+interne 1700/1813 distance cosinus 0.0612 (3586 s)
+interne 1750/1813 distance cosinus 0.0598 (3695 s)
+interne 1800/1813 distance cosinus 0.0615 (3799 s)
+interne 1813/1813 distance cosinus 0.0608 (3824 s)
+{
+  "steps": 1813,
+  "lr": 0.0005,
+  "betas": [
+    0.9,
+    0.95
+  ],
+  "mse_weight": 0.1,
+  "seed": 0,
+  "val_decisions": 200,
+  "val_cos_distance": 0.06397368211299181,
+  "val_mse": 0.13329484213143586,
+  "wall_s": 4241.151844947017
+}
+=== 2026-12-05T14:35:36Z lien externe
+Loading weights:   0%|          | 0/677 [00:00<?, ?it/s]Loading weights:  65%|██████▍   | 440/677 [00:00<00:00, 4386.62it/s]Loading weights: 100%|██████████| 677/677 [00:00<00:00, 3759.46it/s]
+externe 50/3444 entropie croisée 0.2350 (520 s)
+externe 100/3444 entropie croisée 0.2293 (1070 s)
+externe 150/3444 entropie croisée 0.2178 (1589 s)
+externe 200/3444 entropie croisée 0.2420 (2121 s)
+externe 250/3444 entropie croisée 0.2338 (2635 s)
+externe 300/3444 entropie croisée 0.2402 (3184 s)
+externe 350/3444 entropie croisée 0.2294 (3731 s)
+externe 400/3444 entropie croisée 0.2310 (4242 s)
+externe 450/3444 entropie croisée 0.2192 (4801 s)
+externe 500/3444 entropie croisée 0.2166 (5364 s)
+externe 550/3444 entropie croisée 0.2220 (5896 s)
+externe 600/3444 entropie croisée 0.2199 (6460 s)
+externe 650/3444 entropie croisée 0.2313 (6952 s)
+externe 700/3444 entropie croisée 0.2343 (7483 s)
+externe 750/3444 entropie croisée 0.2209 (8012 s)
+externe 800/3444 entropie croisée 0.2187 (8487 s)
+externe 850/3444 entropie croisée 0.2240 (9032 s)
+externe 900/3444 entropie croisée 0.2235 (9612 s)
+externe 950/3444 entropie croisée 0.2177 (10099 s)
+externe 1000/3444 entropie croisée 0.2201 (10640 s)
+validation à 1000 exemples : entropie croisée 0.2195 (m = 32), meilleure 0.2195
+externe 1050/3444 entropie croisée 0.2249 (12464 s)
+externe 1100/3444 entropie croisée 0.2184 (12994 s)
+externe 1150/3444 entropie croisée 0.2221 (13513 s)
+externe 1200/3444 entropie croisée 0.2281 (13978 s)
+externe 1250/3444 entropie croisée 0.2239 (14476 s)
+externe 1300/3444 entropie croisée 0.2209 (14992 s)
+externe 1350/3444 entropie croisée 0.2265 (15492 s)
+externe 1400/3444 entropie croisée 0.2231 (16009 s)
+externe 1450/3444 entropie croisée 0.2232 (16497 s)
+externe 1500/3444 entropie croisée 0.2253 (17004 s)
+externe 1550/3444 entropie croisée 0.2235 (17526 s)
+externe 1600/3444 entropie croisée 0.2163 (18070 s)
+externe 1650/3444 entropie croisée 0.2159 (18633 s)
+externe 1700/3444 entropie croisée 0.2286 (19092 s)
+validation à 1722 exemples : entropie croisée 0.2170 (m = 32), meilleure 0.2170
+externe 1750/3444 entropie croisée 0.2225 (20941 s)
+externe 1800/3444 entropie croisée 0.2266 (21461 s)
+externe 1850/3444 entropie croisée 0.2194 (21963 s)
+externe 1900/3444 entropie croisée 0.2076 (22551 s)
+externe 1950/3444 entropie croisée 0.2237 (23072 s)
+externe 2000/3444 entropie croisée 0.2315 (23521 s)
+externe 2050/3444 entropie croisée 0.2279 (24134 s)
+externe 2100/3444 entropie croisée 0.2242 (24652 s)
+externe 2150/3444 entropie croisée 0.2127 (25160 s)
+externe 2200/3444 entropie croisée 0.2117 (25697 s)
+externe 2250/3444 entropie croisée 0.2261 (26242 s)
+externe 2300/3444 entropie croisée 0.2196 (26762 s)
+externe 2350/3444 entropie croisée 0.2191 (27271 s)
+externe 2400/3444 entropie croisée 0.2113 (27788 s)
+externe 2450/3444 entropie croisée 0.2217 (28352 s)
+externe 2500/3444 entropie croisée 0.2187 (28871 s)
+externe 2550/3444 entropie croisée 0.2190 (29417 s)
+externe 2600/3444 entropie croisée 0.2310 (29960 s)
+externe 2650/3444 entropie croisée 0.2176 (30472 s)
+externe 2700/3444 entropie croisée 0.2119 (31020 s)
+externe 2750/3444 entropie croisée 0.2134 (31555 s)
+externe 2800/3444 entropie croisée 0.2189 (32066 s)
+externe 2850/3444 entropie croisée 0.2255 (32530 s)
+externe 2900/3444 entropie croisée 0.2195 (33063 s)
+externe 2950/3444 entropie croisée 0.2215 (33549 s)
+externe 3000/3444 entropie croisée 0.2268 (34058 s)
+externe 3050/3444 entropie croisée 0.2091 (34589 s)
+externe 3100/3444 entropie croisée 0.2161 (35084 s)
+externe 3150/3444 entropie croisée 0.2217 (35627 s)
+externe 3200/3444 entropie croisée 0.2221 (36131 s)
+externe 3250/3444 entropie croisée 0.2120 (36667 s)
+externe 3300/3444 entropie croisée 0.2087 (37201 s)
+externe 3350/3444 entropie croisée 0.2153 (37754 s)
+externe 3400/3444 entropie croisée 0.2274 (38276 s)
+validation à 3444 exemples : entropie croisée 0.2152 (m = 32), meilleure 0.2152
+{
+  "examples_seen": 3444,
+  "epochs": 2,
+  "lengths": [
+    8,
+    16,
+    32,
+    64,
+    128
+  ],
+  "eval_length": 32,
+  "eval_every": 1000,
+  "patience": 2,
+  "accum": 2,
+  "lr": 0.0005,
+  "warmup": 10,
+  "betas": [
+    0.9,
+    0.95
+  ],
+  "seed": 0,
+  "train_examples": 1722,
+  "val_examples": 630,
+  "opt_steps": 1722,
+  "history": [
+    {
+      "examples": 1000,
+      "val_ce": 0.2195371075502999
+    },
+    {
+      "examples": 1722,
+      "val_ce": 0.21700323339235236
+    },
+    {
+      "examples": 3444,
+      "val_ce": 0.21522372936723075
+    }
+  ],
+  "best": {
+    "examples": 3444,
+    "val_ce": 0.21522372936723075
+  },
+  "stopped_early": false,
+  "wall_s": 39986.23782990698,
+  "inner_sha256": "ab75ac684c96b5597480e9836cc671435e54a3b9c075931dd4a9c5d00ba4a992",
+  "fingerprint": "408b50d365e0ca4c"
+}
+=== 2026-12-06T01:43:10Z entropie croisée
+Loading weights:   0%|          | 0/677 [00:00<?, ?it/s]Loading weights:  56%|█████▋    | 381/677 [00:00<00:00, 3807.78it/s]Loading weights: 100%|██████████| 677/677 [00:00<00:00, 3206.92it/s]
+1/630 exemples
+21/630 exemples
+41/630 exemples
+61/630 exemples
+81/630 exemples
+101/630 exemples
+121/630 exemples
+141/630 exemples
+161/630 exemples
+181/630 exemples
+201/630 exemples
+221/630 exemples
+241/630 exemples
+261/630 exemples
+281/630 exemples
+301/630 exemples
+321/630 exemples
+341/630 exemples
+361/630 exemples
+381/630 exemples
+401/630 exemples
+421/630 exemples
+441/630 exemples
+461/630 exemples
+481/630 exemples
+501/630 exemples
+521/630 exemples
+541/630 exemples
+561/630 exemples
+581/630 exemples
+601/630 exemples
+621/630 exemples
+{
+  "examples": 630,
+  "tokens": 1780880,
+  "ce": {
+    "T": 0.18767471560980944,
+    "N": 0.23488387411713726,
+    "L8": 0.21587619587258933,
+    "L16": 0.2154756397222513,
+    "L32": 0.21522372936723075,
+    "L64": 0.21502051302808145,
+    "L128": 0.21484589715978203,
+    "D8": 0.2159032387325684,
+    "D16": 0.2154566220268018,
+    "D32": 0.2152326521690488,
+    "D64": 0.2151059080764148,
+    "D128": 0.21501335203841734,
+    "M32": 0.21532195120104208
+  },
+  "recovered": {
+    "L8": 0.4026269233669471,
+    "L16": 0.41111163614308865,
+    "L32": 0.41644768454948977,
+    "L64": 0.4207522802164037,
+    "L128": 0.42445105125618654,
+    "D8": 0.4020540925681336,
+    "D16": 0.41151447525420226,
+    "D32": 0.4162586788120402,
+    "D64": 0.418943414076159,
+    "D128": 0.4209039666664597,
+    "M32": 0.41436711719948943
+  },
+  "short": {
+    "8": 0,
+    "16": 0,
+    "32": 0,
+    "64": 151,
+    "128": 170
+  }
+}
+=== 2026-12-06T08:14:14Z rejeu de la porte
+Warning: You are sending unauthenticated requests to the HF Hub. Please set a HF_TOKEN to enable higher rate limits and faster downloads.
+Loading weights:   0%|          | 0/677 [00:00<?, ?it/s]Loading weights:  64%|██████▍   | 434/677 [00:00<00:00, 4313.79it/s]Loading weights: 100%|██████████| 677/677 [00:00<00:00, 3691.10it/s]
+{"played": 609, "lost": 0, "completion_tokens": 1607315, "wall_s": 33279.95971128601}
+=== 2026-12-06T17:39:17Z chaîne terminée

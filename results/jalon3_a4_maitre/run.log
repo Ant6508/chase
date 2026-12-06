@@ -1,0 +1,83 @@
+Warning: You are sending unauthenticated requests to the HF Hub. Please set a HF_TOKEN to enable higher rate limits and faster downloads.
+seed 202: capturé=True pas=18 temps=4896.0s latence_moy=107186ms replis=0 msg_moy=133
+seed 201: capturé=True pas=22 temps=5258.0s latence_moy=90103ms replis=0 msg_moy=129
+seed 207: capturé=True pas=22 temps=7706.7s latence_moy=110247ms replis=2 msg_moy=144
+seed 200: capturé=True pas=22 temps=8035.3s latence_moy=117454ms replis=1 msg_moy=138
+seed 209: capturé=True pas=14 temps=4455.1s latence_moy=140556ms replis=0 msg_moy=179
+seed 210: capturé=True pas=22 temps=4810.7s latence_moy=97479ms replis=0 msg_moy=121
+seed 211: capturé=True pas=23 temps=6355.9s latence_moy=115502ms replis=0 msg_moy=135
+seed 206: capturé=True pas=43 temps=17044.0s latence_moy=128457ms replis=3 msg_moy=135
+seed 208: capturé=True pas=27 temps=12424.9s latence_moy=138343ms replis=1 msg_moy=157
+seed 204: capturé=False pas=60 temps=22273.9s latence_moy=139998ms replis=1 msg_moy=171
+seed 205: capturé=True pas=54 temps=23298.4s latence_moy=148033ms replis=1 msg_moy=167
+seed 214: capturé=True pas=37 temps=11690.8s latence_moy=115599ms replis=0 msg_moy=136
+seed 203: capturé=True pas=40 temps=26772.3s latence_moy=167839ms replis=5 msg_moy=172
+seed 218: capturé=True pas=28 temps=8559.6s latence_moy=108311ms replis=1 msg_moy=129
+seed 220: capturé=True pas=22 temps=6065.2s latence_moy=102189ms replis=0 msg_moy=129
+seed 219: capturé=False pas=60 temps=7888.8s latence_moy=59192ms replis=0 msg_moy=66
+seed 221: capturé=True pas=11 temps=2963.3s latence_moy=110661ms replis=0 msg_moy=150
+seed 212: capturé=False pas=60 temps=28308.2s latence_moy=159456ms replis=2 msg_moy=207
+seed 213: capturé=False pas=60 temps=31107.0s latence_moy=136911ms replis=6 msg_moy=172
+seed 217: capturé=False pas=60 temps=22337.3s latence_moy=155822ms replis=0 msg_moy=176
+seed 215: capturé=False pas=60 temps=29338.2s latence_moy=143062ms replis=7 msg_moy=183
+seed 223: capturé=True pas=44 temps=13689.6s latence_moy=126395ms replis=1 msg_moy=152
+seed 228: capturé=True pas=48 temps=8104.4s latence_moy=77498ms replis=0 msg_moy=89
+seed 216: capturé=False pas=60 temps=37910.5s latence_moy=149515ms replis=12 msg_moy=194
+seed 222: capturé=False pas=60 temps=25476.0s latence_moy=148200ms replis=2 msg_moy=175
+seed 226: capturé=True pas=60 temps=15752.4s latence_moy=118646ms replis=0 msg_moy=132
+seed 224: capturé=False pas=60 temps=25559.3s latence_moy=132551ms replis=4 msg_moy=162
+seed 225: capturé=False pas=60 temps=24049.0s latence_moy=128747ms replis=3 msg_moy=162
+seed 227: capturé=True pas=54 temps=17735.4s latence_moy=106499ms replis=2 msg_moy=126
+seed 229: capturé=False pas=60 temps=24331.3s latence_moy=99806ms replis=12 msg_moy=193
+Bras A2. Seeds 200..229 (30 épisodes), T = 60.
+
+| Seed | Capture | Pas | Confinement à T | Confinement moyen | Temps mural (s) | Latence moy. (ms) | Replis | Positions/message |
+|---|---|---|---|---|---|---|---|---|
+| 200 | oui | 22 | 0.000 | 0.138 | 8035.3 | 117454 | 1 | 138 |
+| 201 | oui | 22 | 0.000 | 0.152 | 5258.0 | 90103 | 0 | 129 |
+| 202 | oui | 18 | 0.000 | 0.109 | 4896.0 | 107186 | 0 | 133 |
+| 203 | oui | 40 | 0.000 | 0.406 | 26772.3 | 167839 | 5 | 172 |
+| 204 | non | 60 | 0.041 | 0.607 | 22273.9 | 139998 | 1 | 171 |
+| 205 | oui | 54 | 0.000 | 0.467 | 23298.4 | 148033 | 1 | 167 |
+| 206 | oui | 43 | 0.000 | 0.262 | 17044.0 | 128457 | 3 | 135 |
+| 207 | oui | 22 | 0.000 | 0.112 | 7706.7 | 110247 | 2 | 144 |
+| 208 | oui | 27 | 0.000 | 0.252 | 12424.9 | 138343 | 1 | 157 |
+| 209 | oui | 14 | 0.000 | 0.156 | 4455.1 | 140556 | 0 | 179 |
+| 210 | oui | 22 | 0.000 | 0.046 | 4810.7 | 97479 | 0 | 121 |
+| 211 | oui | 23 | 0.000 | 0.162 | 6355.9 | 115502 | 0 | 135 |
+| 212 | non | 60 | 0.755 | 0.780 | 28308.2 | 159456 | 2 | 207 |
+| 213 | non | 60 | 0.010 | 0.589 | 31107.0 | 136911 | 6 | 172 |
+| 214 | oui | 37 | 0.000 | 0.149 | 11690.8 | 115599 | 0 | 136 |
+| 215 | non | 60 | 0.765 | 0.740 | 29338.2 | 143062 | 7 | 183 |
+| 216 | non | 60 | 0.010 | 0.680 | 37910.5 | 149515 | 12 | 194 |
+| 217 | non | 60 | 0.816 | 0.853 | 22337.3 | 155822 | 0 | 176 |
+| 218 | oui | 28 | 0.000 | 0.202 | 8559.6 | 108311 | 1 | 129 |
+| 219 | non | 60 | 0.010 | 0.148 | 7888.8 | 59192 | 0 | 66 |
+| 220 | oui | 22 | 0.000 | 0.154 | 6065.2 | 102189 | 0 | 129 |
+| 221 | oui | 11 | 0.000 | 0.099 | 2963.3 | 110661 | 0 | 150 |
+| 222 | non | 60 | 0.102 | 0.677 | 25476.0 | 148200 | 2 | 175 |
+| 223 | oui | 44 | 0.000 | 0.289 | 13689.6 | 126395 | 1 | 152 |
+| 224 | non | 60 | 0.010 | 0.526 | 25559.3 | 132551 | 4 | 162 |
+| 225 | non | 60 | 0.041 | 0.538 | 24049.0 | 128747 | 3 | 162 |
+| 226 | oui | 60 | 0.000 | 0.474 | 15752.4 | 118646 | 0 | 132 |
+| 227 | oui | 54 | 0.000 | 0.264 | 17735.4 | 106499 | 2 | 126 |
+| 228 | oui | 48 | 0.000 | 0.083 | 8104.4 | 77498 | 0 | 89 |
+| 229 | non | 60 | 0.735 | 0.772 | 24331.3 | 99806 | 12 | 193 |
+
+Paramètres du jeu :
+
+```json
+{
+  "size": 15,
+  "n_loops": 1,
+  "min_loop_len": 6,
+  "n_pursuers": 2,
+  "view_size": 5,
+  "min_spawn_dist": 6,
+  "max_steps": 60,
+  "target_memory": 6,
+  "target_cycle_bias": 0.5,
+  "comm_delay": 1,
+  "track_threshold": 8
+}
+```

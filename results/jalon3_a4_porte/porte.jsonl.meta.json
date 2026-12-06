@@ -1,0 +1,13 @@
+{
+  "links": "408b50d365e0ca4c",
+  "concurrency": 16,
+  "hf_model": "/workspace/models/gemma-4-12B-it",
+  "passes": [
+    {
+      "played": 609,
+      "lost": 0,
+      "completion_tokens": 1607315,
+      "wall_s": 33279.95971128601
+    }
+  ]
+}
